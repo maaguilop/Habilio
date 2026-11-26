@@ -51,6 +51,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -434,6 +436,64 @@ fun ModalVerFotoCompleta(
     }
 }
 
+/**
+ * Botón de notificaciones de la barra superior. HabilioApp lo provee solo cuando hay una sesión iniciada, así
+ * todas las pantallas que usan [HabilioTopBar] muestran la campana sin tener que recibir más parámetros.
+ */
+data class CampanaNotificaciones(val noLeidas: Int, val alAbrir: () -> Unit)
+
+val LocalCampanaNotificaciones = compositionLocalOf<CampanaNotificaciones?> { null }
+
+@Composable
+fun BotonCampanaNotificaciones(campana: CampanaNotificaciones) {
+    val descripcion = when (campana.noLeidas) {
+        0 -> "Notificaciones. No tienes avisos nuevos"
+        1 -> "Notificaciones. 1 aviso nuevo"
+        else -> "Notificaciones. ${campana.noLeidas} avisos nuevos"
+    }
+    Box(contentAlignment = Alignment.TopEnd) {
+        IconButton(
+            onClick = campana.alAbrir,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (campana.noLeidas > 0) HabilioTheme.FondoAmarilloSuave else HabilioTheme.SuperficieTarjeta)
+                .border(
+                    1.dp,
+                    if (campana.noLeidas > 0) HabilioTheme.AmarilloPrimario else HabilioTheme.BordeTarjeta,
+                    RoundedCornerShape(10.dp)
+                )
+                .semantics { contentDescription = descripcion }
+        ) {
+            Icon(
+                imageVector = if (campana.noLeidas > 0) Icons.Default.NotificationsActive else Icons.Outlined.Notifications,
+                contentDescription = null,
+                tint = if (campana.noLeidas > 0) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario
+            )
+        }
+        if (campana.noLeidas > 0) {
+            Box(
+                modifier = Modifier
+                    .offset(x = 4.dp, y = (-4).dp)
+                    .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                    .clip(CircleShape)
+                    .background(HabilioTheme.RojoUrgente)
+                    .clearAndSetSemantics { }
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (campana.noLeidas > 9) "9+" else campana.noLeidas.toString(),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun HabilioTopBar(
     subtituloUbicacion: String? = "Pénjamo, Gto.",
@@ -504,6 +564,11 @@ fun HabilioTopBar(
                     }
                 }
 
+                LocalCampanaNotificaciones.current?.let { campana ->
+                    Spacer(modifier = Modifier.width(8.dp))
+                    BotonCampanaNotificaciones(campana)
+                }
+
                 if (alAccionDerecha != null) {
                     Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
@@ -516,7 +581,7 @@ fun HabilioTopBar(
                     ) {
                         Icon(
                             imageVector = iconoDerecha,
-                            contentDescription = "Cerrar sesión o cambiar rol",
+                            contentDescription = if (iconoDerecha == Icons.Default.Refresh) "Actualizar" else "Cerrar sesión o cambiar rol",
                             tint = HabilioTheme.TextoSecundario
                         )
                     }

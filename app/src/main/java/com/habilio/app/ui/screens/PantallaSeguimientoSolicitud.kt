@@ -21,6 +21,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +84,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PantallaSeguimientoSolicitud(
     solicitud: SolicitudItem,
@@ -94,8 +98,19 @@ fun PantallaSeguimientoSolicitud(
     usuarioId: String = "",
     alReportarEspecialista: () -> Unit = {},
     alBloquearEspecialista: () -> Unit = {},
-    alAbrirSeguridad: () -> Unit = {}
+    alAbrirSeguridad: () -> Unit = {},
+    /** True cuando se llega desde una notificación de presupuesto o desacuerdo: se baja hasta esa sección. */
+    enfocarAcuerdos: Boolean = false,
+    alAcuerdosEnfocados: () -> Unit = {}
 ) {
+    val ubicadorAcuerdos = remember { BringIntoViewRequester() }
+    LaunchedEffect(enfocarAcuerdos, solicitud.id) {
+        if (enfocarAcuerdos) {
+            kotlinx.coroutines.delay(350) // deja que la pantalla termine de dibujarse
+            ubicadorAcuerdos.bringIntoView()
+            alAcuerdosEnfocados()
+        }
+    }
     // Acta #25: el teléfono de la persona especialista solo se pide y se muestra cuando el servicio fue aceptado
     var telefonoServicio by remember(solicitud.id, solicitud.estado) { mutableStateOf("") }
     LaunchedEffect(solicitud.id, solicitud.estado) {
@@ -390,7 +405,9 @@ fun PantallaSeguimientoSolicitud(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            SeccionAcuerdosYHistorial(solicitud = solicitud, rol = "cliente")
+            Box(modifier = Modifier.bringIntoViewRequester(ubicadorAcuerdos)) {
+                SeccionAcuerdosYHistorial(solicitud = solicitud, rol = "cliente")
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
 

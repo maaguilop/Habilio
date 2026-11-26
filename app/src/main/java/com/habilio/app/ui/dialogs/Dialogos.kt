@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -785,19 +787,198 @@ fun DialogoReportarResena(alCerrar: () -> Unit, alEnviar: (criterio: String, det
     }
 }
 
-/** Avisos internos (Acta #13): lista de movimientos nuevos dirigidos a la persona que usa la app. */
+/** Ícono y colores con los que se distingue cada tipo de aviso. */
+private data class EstiloAviso(val icono: ImageVector, val color: Color, val fondo: Color)
+
+private fun estiloAviso(tipo: String): EstiloAviso = when (tipo) {
+    TipoEvento.CREADA -> EstiloAviso(Icons.Default.PostAdd, HabilioTheme.AzulVerificado, HabilioTheme.FondoAzulSuave)
+    TipoEvento.ACEPTADA, TipoEvento.CONFIRMADA, TipoEvento.PRESUPUESTO_ACEPTADO, TipoEvento.DESACUERDO_RESUELTO ->
+        EstiloAviso(Icons.Default.CheckCircle, HabilioTheme.VerdeExito, HabilioTheme.FondoVerdeSuave)
+    TipoEvento.RECHAZADA, TipoEvento.CANCELADA, TipoEvento.PRESUPUESTO_RECHAZADO ->
+        EstiloAviso(Icons.Default.Cancel, HabilioTheme.RojoUrgente, HabilioTheme.FondoRojoSuave)
+    TipoEvento.TERMINADA -> EstiloAviso(Icons.Default.TaskAlt, HabilioTheme.AmarilloAcentoTexto, HabilioTheme.FondoAmarilloSuave)
+    TipoEvento.PRESUPUESTO_PROPUESTO -> EstiloAviso(Icons.Default.RequestQuote, HabilioTheme.AmarilloAcentoTexto, HabilioTheme.FondoAmarilloSuave)
+    TipoEvento.DESACUERDO_ABIERTO, TipoEvento.DESACUERDO_ESCALADO ->
+        EstiloAviso(Icons.Default.ReportProblem, HabilioTheme.RojoUrgente, HabilioTheme.FondoRojoSuave)
+    TipoEvento.DESACUERDO_RESPONDIDO -> EstiloAviso(Icons.Default.Forum, HabilioTheme.AzulVerificado, HabilioTheme.FondoAzulSuave)
+    else -> EstiloAviso(Icons.Default.Notifications, HabilioTheme.TextoSecundario, HabilioTheme.SuperficieElevada)
+}
+
+/**
+ * Centro de notificaciones (Acta #13). Se abre con la campana de la barra superior en cualquier pantalla.
+ * Cada aviso dice quién hizo qué, en cuál solicitud, cómo está ahora y qué conviene hacer, con un botón que lleva
+ * directo a esa solicitud. Los avisos nuevos se separan de los anteriores.
+ */
 @Composable
-fun DialogoAvisos(avisos: List<EventoSolicitud>, alCerrar: () -> Unit) {
-    DialogoHabilio(onDismissRequest = alCerrar) {
-        HabilioTarjeta(radioEsquina = 20.dp, paddingInterno = 18.dp, modifier = Modifier.heightIn(max = altoMaximoVentana()).verticalScroll(rememberScrollState())) {
-            EncabezadoModal(titulo = "Avisos", icono = Icons.Default.Notifications, alCerrar = alCerrar)
-            if (avisos.isEmpty()) Text("No tienes avisos nuevos.", fontSize = 14.sp, color = HabilioTheme.TextoSecundario)
-            avisos.forEach {
-                Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                    Text(textoEvento(it), fontSize = 14.sp, color = HabilioTheme.TextoPrimario)
-                    Text(formatearFechaEvento(it.creadoEn), fontSize = 11.sp, color = HabilioTheme.TextoSecundario)
+fun DialogoNotificaciones(
+    notificaciones: List<EventoSolicitud>,
+    solicitudes: List<SolicitudItem>,
+    cargando: Boolean,
+    alVerSolicitud: (EventoSolicitud) -> Unit,
+    alActualizar: () -> Unit,
+    alCerrar: () -> Unit
+) {
+    val nuevas = notificaciones.filter { !it.leido }
+    val anteriores = notificaciones.filter { it.leido }
+    DialogoHabilio(onDismissRequest = alCerrar, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        HabilioTarjeta(
+            radioEsquina = 24.dp, paddingInterno = 18.dp,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                .heightIn(max = altoMaximoVentana()).verticalScroll(rememberScrollState())
+        ) {
+            EncabezadoModal(titulo = "Notificaciones", icono = Icons.Default.Notifications, alCerrar = alCerrar)
+            Text(
+                "Aquí ves todo lo que pasa con tus solicitudes. Toca \"Ver solicitud\" para ir directo a ella.",
+                fontSize = 13.sp, color = HabilioTheme.TextoSecundario, lineHeight = 18.sp
+            )
+            TextButton(
+                onClick = alActualizar, enabled = !cargando,
+                modifier = Modifier.heightIn(min = HabilioTheme.alturaMinima(44.dp))
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (cargando) "Actualizando…" else "Actualizar", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+
+            if (notificaciones.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (cargando) {
+                        CircularProgressIndicator(color = HabilioTheme.AmarilloAcentoTexto, modifier = Modifier.size(32.dp))
+                    } else {
+                        Icon(Icons.Outlined.Notifications, contentDescription = null,
+                            tint = HabilioTheme.TextoSecundario, modifier = Modifier.size(40.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text("Aún no tienes notificaciones", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            color = HabilioTheme.TextoPrimario, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Te avisaremos aquí cuando acepten, cancelen o terminen una solicitud, o cuando te propongan un presupuesto.",
+                            fontSize = 13.sp, color = HabilioTheme.TextoSecundario, textAlign = TextAlign.Center, lineHeight = 18.sp
+                        )
+                    }
                 }
             }
+
+            if (nuevas.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (nuevas.size == 1) "Nueva (1)" else "Nuevas (${nuevas.size})",
+                    fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = HabilioTheme.TextoPrimario,
+                    modifier = Modifier.semantics { heading() }
+                )
+                nuevas.forEach { ev ->
+                    Spacer(Modifier.height(10.dp))
+                    TarjetaNotificacion(ev, solicitudes.find { it.id == ev.solicitudId }, nueva = true) { alVerSolicitud(ev) }
+                }
+            }
+            if (anteriores.isNotEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    "Anteriores", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = HabilioTheme.TextoSecundario,
+                    modifier = Modifier.semantics { heading() }
+                )
+                anteriores.forEach { ev ->
+                    Spacer(Modifier.height(10.dp))
+                    TarjetaNotificacion(ev, solicitudes.find { it.id == ev.solicitudId }, nueva = false) { alVerSolicitud(ev) }
+                }
+            }
+        }
+    }
+}
+
+/** Un aviso: qué pasó, en cuál solicitud, cómo está ahora, qué hacer y botón para ir a ella. */
+@Composable
+private fun TarjetaNotificacion(evento: EventoSolicitud, solicitud: SolicitudItem?, nueva: Boolean, alVer: () -> Unit) {
+    val texto = redactarNotificacion(evento, solicitud)
+    val estilo = estiloAviso(evento.tipo)
+    HabilioTarjeta(
+        colorFondo = HabilioTheme.SuperficieTarjeta,
+        colorBorde = if (nueva) HabilioTheme.AmarilloPrimario else HabilioTheme.BordeTarjeta,
+        grosorBorde = if (nueva) 1.5.dp else 1.dp,
+        radioEsquina = 14.dp, paddingInterno = 12.dp
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(
+                modifier = Modifier.size(38.dp).clip(CircleShape).background(estilo.fondo),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(estilo.icono, contentDescription = null, tint = estilo.color, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(texto.titulo, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoPrimario, lineHeight = 20.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    fechaRelativaEvento(evento.creadoEn) + if (nueva) " · Nueva" else "",
+                    fontSize = 12.sp,
+                    fontWeight = if (nueva) FontWeight.Bold else FontWeight.Normal,
+                    color = if (nueva) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario
+                )
+            }
+        }
+
+        if (texto.detalle.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(texto.detalle, fontSize = 14.sp, color = HabilioTheme.TextoPrimario, lineHeight = 19.sp)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        if (solicitud != null) {
+            HabilioTarjeta(colorFondo = HabilioTheme.SuperficieInput, radioEsquina = 10.dp, paddingInterno = 10.dp) {
+                Text(
+                    "Solicitud de ${solicitud.oficioEtiqueta.ifBlank { solicitud.oficioTrabajador }}",
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoSecundario
+                )
+                if (solicitud.descripcion.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "\u201C${solicitud.descripcion.trim()}\u201D",
+                        fontSize = 13.sp, color = HabilioTheme.TextoPrimario, lineHeight = 18.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                val colorEstado = when (solicitud.estado) {
+                    "completado", "en_ejecucion" -> HabilioTheme.VerdeExito
+                    "cancelada", "rechazado" -> HabilioTheme.RojoUrgente
+                    else -> HabilioTheme.AmarilloAcentoTexto
+                }
+                Text(
+                    "Estado actual: ${nombreEstadoSolicitud(solicitud.estado)}",
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colorEstado
+                )
+            }
+        } else {
+            Text(
+                "Esta solicitud no está en tu lista. Toca el botón para buscarla de nuevo.",
+                fontSize = 12.sp, color = HabilioTheme.TextoSecundario, lineHeight = 17.sp
+            )
+        }
+
+        if (texto.queHacer.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(texto.queHacer, fontSize = 13.sp, color = HabilioTheme.AzulVerificado, lineHeight = 18.sp)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = alVer,
+            modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(46.dp)),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (nueva) HabilioTheme.AmarilloPrimario else HabilioTheme.SuperficieElevada,
+                contentColor = if (nueva) HabilioTheme.TextoSobreAmarillo else HabilioTheme.TextoPrimario
+            )
+        ) {
+            Text(
+                if (evento.tipo in TIPOS_AVISO_DE_ACUERDOS) "Ver solicitud y presupuesto" else "Ver solicitud",
+                fontWeight = FontWeight.Bold, fontSize = 14.sp
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
         }
     }
 }

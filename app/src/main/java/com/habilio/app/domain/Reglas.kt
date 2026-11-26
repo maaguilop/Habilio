@@ -123,6 +123,94 @@ fun textoEvento(e: EventoSolicitud): String {
     }
 }
 
+// ----------------------------------------------------------------------------
+// CENTRO DE NOTIFICACIONES: cada aviso dice quién hizo qué, en cuál solicitud y qué conviene hacer después
+// ----------------------------------------------------------------------------
+
+/** Texto de una notificación ya redactado para la persona que la recibe. */
+data class TextoNotificacion(val titulo: String, val detalle: String, val queHacer: String)
+
+/**
+ * Redacta una notificación con el nombre de la otra persona. [sol] puede ser null si la solicitud ya no está en la
+ * lista de la persona; en ese caso se usa un texto general.
+ */
+fun redactarNotificacion(e: EventoSolicitud, sol: SolicitudItem?): TextoNotificacion {
+    val quien = when {
+        sol == null -> if (e.actorRol == "cliente") "La persona que solicita" else "La persona especialista"
+        e.actorRol == "cliente" -> sol.nombreCliente
+        else -> sol.nombreTrabajador
+    }
+    val d = e.detalle.trim()
+    fun con(prefijo: String) = if (d.isBlank()) "" else "$prefijo$d"
+    return when (e.tipo) {
+        TipoEvento.CREADA -> TextoNotificacion("$quien te envió una nueva solicitud", "",
+            "Revísala para aceptarla o rechazarla.")
+        TipoEvento.ACEPTADA -> TextoNotificacion("$quien aceptó tu solicitud", "",
+            "Ya puedes ver su teléfono para ponerse de acuerdo.")
+        TipoEvento.RECHAZADA -> TextoNotificacion("$quien rechazó tu solicitud", "",
+            "Puedes buscar a otra persona especialista disponible.")
+        TipoEvento.TERMINADA -> TextoNotificacion("$quien marcó el trabajo como terminado", "",
+            "Revisa el resultado y confirma. Si algo no quedó bien, reporta un desacuerdo.")
+        TipoEvento.CONFIRMADA -> TextoNotificacion("$quien confirmó que el trabajo quedó concluido", "",
+            "El servicio quedó cerrado.")
+        TipoEvento.CANCELADA -> TextoNotificacion("$quien canceló la solicitud", con("Motivo: "),
+            "La solicitud queda guardada en tu historial.")
+        TipoEvento.PRESUPUESTO_PROPUESTO -> TextoNotificacion("$quien te propuso un presupuesto", d,
+            "Acéptalo o recházalo en \"Presupuesto e historial\".")
+        TipoEvento.PRESUPUESTO_ACEPTADO -> TextoNotificacion("$quien aceptó tu presupuesto", con("Monto acordado: "),
+            "Ese es ahora el monto acordado del servicio.")
+        TipoEvento.PRESUPUESTO_RECHAZADO -> TextoNotificacion("$quien rechazó tu presupuesto", con("Monto propuesto: "),
+            "Puedes enviar una nueva propuesta en \"Presupuesto e historial\".")
+        TipoEvento.DESACUERDO_ABIERTO -> TextoNotificacion("$quien reportó un desacuerdo", con("Motivo: "),
+            "Respóndelo en \"Presupuesto e historial\".")
+        TipoEvento.DESACUERDO_RESPONDIDO -> TextoNotificacion("$quien respondió al desacuerdo", con("Respuesta: "),
+            "Revisa la respuesta y márcalo como resuelto o envíalo a revisión.")
+        TipoEvento.DESACUERDO_RESUELTO -> TextoNotificacion("$quien marcó el desacuerdo como resuelto", "", "")
+        TipoEvento.DESACUERDO_ESCALADO -> TextoNotificacion("$quien envió el desacuerdo a revisión del equipo Habilio",
+            con("Comentario: "), "El equipo Habilio revisará el caso.")
+        else -> TextoNotificacion(textoEvento(e), "", "")
+    }
+}
+
+/** Avisos que se atienden en "Presupuesto e historial": al abrirlos se lleva a esa sección. */
+val TIPOS_AVISO_DE_ACUERDOS = setOf(
+    TipoEvento.PRESUPUESTO_PROPUESTO, TipoEvento.PRESUPUESTO_ACEPTADO, TipoEvento.PRESUPUESTO_RECHAZADO,
+    TipoEvento.DESACUERDO_ABIERTO, TipoEvento.DESACUERDO_RESPONDIDO, TipoEvento.DESACUERDO_RESUELTO,
+    TipoEvento.DESACUERDO_ESCALADO
+)
+
+/** Nombre del estado de una solicitud para mostrarlo a las personas. */
+fun nombreEstadoSolicitud(estado: String): String = when (estado) {
+    "pendiente" -> "Pendiente"
+    "en_ejecucion" -> "En ejecución"
+    "esperando_confirmacion" -> "Esperando confirmación"
+    "completado" -> "Completada"
+    "cancelada" -> "Cancelada"
+    "rechazado" -> "Rechazada"
+    else -> estado.replaceFirstChar { it.uppercase() }
+}
+
+/** "Hace 5 min", "Hace 3 h", "Ayer, 14:20" o la fecha completa si es más antigua. */
+fun fechaRelativaEvento(iso: String): String {
+    if (iso.isBlank()) return ""
+    return try {
+        val entrada = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val fecha = entrada.parse(iso.take(19)) ?: return formatearFechaEvento(iso)
+        val minutos = (System.currentTimeMillis() - fecha.time) / 60_000L
+        val hora = SimpleDateFormat("HH:mm", Locale("es", "MX")).format(fecha)
+        val dia = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val ayer = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }.time
+        when {
+            minutos < 1 -> "Hace un momento"
+            minutos < 60 -> "Hace $minutos min"
+            minutos < 12 * 60 -> "Hace ${minutos / 60} h"
+            dia.format(fecha) == dia.format(java.util.Date()) -> "Hoy, $hora"
+            dia.format(fecha) == dia.format(ayer) -> "Ayer, $hora"
+            else -> formatearFechaEvento(iso)
+        }
+    } catch (_: Exception) { formatearFechaEvento(iso) }
+}
+
 fun calcularInsignias(esp: PerfilUsuario, evidencias: List<EvidenciaItem>, resenas: List<ResenaItem>): List<Insignia> {
     val trabajos = agruparEvidencias(evidencias)
     val perfilCompleto = esp.fotoUrl.isNotBlank() && esp.descripcion.isNotBlank() &&

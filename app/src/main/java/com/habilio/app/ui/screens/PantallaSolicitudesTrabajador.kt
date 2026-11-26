@@ -21,6 +21,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +84,13 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
+/**
+ * Solicitud a la que lleva una notificación: se resalta en la lista y, si el aviso era de presupuesto o desacuerdo,
+ * se abre "Presupuesto e historial". [marca] permite volver a llevar a la misma solicitud desde otro aviso.
+ */
+data class SolicitudDestacada(val id: String, val abrirAcuerdos: Boolean, val marca: Long = System.nanoTime())
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PantallaSolicitudesTrabajador(
     trabajador: PerfilUsuario?,
@@ -93,9 +103,35 @@ fun PantallaSolicitudesTrabajador(
     usuarioId: String = "",
     alReportarCliente: (SolicitudItem) -> Unit = {},
     alBloquearCliente: (SolicitudItem) -> Unit = {},
-    alAbrirSeguridad: () -> Unit = {}
+    alAbrirSeguridad: () -> Unit = {},
+    solicitudDestacada: SolicitudDestacada? = null,
+    alDestacadaAtendida: () -> Unit = {}
 ) {
     var filtroSeleccionado by remember { mutableStateOf("Todas") }
+    // Notificaciones: tarjeta resaltada, "Presupuesto e historial" abierto y desplazamiento hasta la solicitud
+    val scrollLista = rememberScrollState()
+    val ubicadores = remember { mutableMapOf<String, BringIntoViewRequester>() }
+    var resaltadaId by remember { mutableStateOf<String?>(null) }
+    var acuerdosDe by remember { mutableStateOf<String?>(null) }
+    val cargandoActual by rememberUpdatedState(cargando)
+    val solicitudesActuales by rememberUpdatedState(solicitudes)
+    LaunchedEffect(solicitudDestacada) {
+        val destino = solicitudDestacada ?: return@LaunchedEffect
+        filtroSeleccionado = "Todas"
+        resaltadaId = destino.id
+        if (destino.abrirAcuerdos) acuerdosDe = destino.id
+        // Espera a que la lista termine de cargar y la tarjeta se dibuje (máximo unos 8 segundos)
+        var espera = 0
+        while ((cargandoActual || solicitudesActuales.none { it.id == destino.id }) && espera < 100) {
+            kotlinx.coroutines.delay(80); espera++
+        }
+        kotlinx.coroutines.delay(250)
+        ubicadores[destino.id]?.bringIntoView()
+        alDestacadaAtendida()
+    }
+    LaunchedEffect(resaltadaId) {
+        if (resaltadaId != null) { kotlinx.coroutines.delay(6000); resaltadaId = null }
+    }
     val pendientesCount = solicitudes.count { it.estado == "pendiente" }
     val enCursoCount = solicitudes.count {
         it.estado == "en_ejecucion" || it.estado == "esperando_confirmacion"
@@ -137,7 +173,7 @@ fun PantallaSolicitudesTrabajador(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollLista)
                 .padding(16.dp)
         ) {
             Row(
@@ -206,56 +242,79 @@ fun PantallaSolicitudesTrabajador(
 
             if (!cargando) {
                 solicitudesFiltradas.forEach { sol ->
-                    if (sol.estado == "en_ejecucion" ||
-                        sol.estado == "esperando_confirmacion" ||
-                        sol.estado == "completado"
+                    val ubicador = ubicadores.getOrPut(sol.id) { BringIntoViewRequester() }
+                    val resaltada = resaltadaId == sol.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(ubicador)
+                            .then(
+                                if (resaltada) Modifier
+                                    .border(2.dp, HabilioTheme.AmarilloPrimario, RoundedCornerShape(20.dp))
+                                    .background(HabilioTheme.FondoAmarilloSuave, RoundedCornerShape(20.dp))
+                                    .padding(8.dp)
+                                else Modifier
+                            )
                     ) {
-                        TarjetaSolicitudEnEjecucion(
-                            solicitud = sol,
-                            alTerminarTrabajo = {
-                                alCambiarEstadoSolicitud(sol, "esperando_confirmacion")
-                            }
-                        )
-                    } else {
-                        TarjetaSolicitudNueva(
-                            solicitud = sol,
-                            alAceptar = { alCambiarEstadoSolicitud(sol, "en_ejecucion") },
-                            alRechazar = { alCambiarEstadoSolicitud(sol, "rechazado") }
-                        )
-                    }
-                    var verAcuerdos by remember(sol.id) { mutableStateOf(false) }
-                    run {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TextButton(
-                                onClick = { verAcuerdos = true },
-                                modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(44.dp))
-                            ) { Text("Presupuesto e historial", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.AzulVerificado) }
-                            // Solo se puede cancelar mientras el trabajo está en ejecución. Una vez marcado como
-                            // terminado, la persona cliente confirma o se reporta un desacuerdo.
-                            if (sol.estado == "en_ejecucion") {
-                                TextButton(
-                                    onClick = { alCambiarEstadoSolicitud(sol, "cancelada") },
-                                    modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(44.dp))
-                                ) { Text("Cancelar servicio", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.RojoUrgente) }
+                        if (resaltada) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) {
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null,
+                                    tint = HabilioTheme.AmarilloAcentoTexto, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Esta es la solicitud de tu notificación", fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold, color = HabilioTheme.AmarilloAcentoTexto)
                             }
                         }
-                    }
-                    if (verAcuerdos) DialogoAcuerdos(sol, "trabajador") { verAcuerdos = false }
-                    // Acta #25: seguridad del servicio (reportar, bloquear, aviso a contacto de confianza, 911)
-                    if (usuarioId.isNotBlank() && sol.estado != "rechazado" && sol.estado != "cancelada" && sol.estado != "completado") {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TarjetaSeguridadServicio(
-                            usuarioId = usuarioId,
-                            solicitud = sol,
-                            otraParte = sol.nombreCliente,
-                            esEspecialista = true,
-                            alReportar = { alReportarCliente(sol) },
-                            alBloquear = { alBloquearCliente(sol) },
-                            alAbrirCentro = alAbrirSeguridad
-                        )
+                        if (sol.estado == "en_ejecucion" ||
+                            sol.estado == "esperando_confirmacion" ||
+                            sol.estado == "completado"
+                        ) {
+                            TarjetaSolicitudEnEjecucion(
+                                solicitud = sol,
+                                alTerminarTrabajo = {
+                                    alCambiarEstadoSolicitud(sol, "esperando_confirmacion")
+                                }
+                            )
+                        } else {
+                            TarjetaSolicitudNueva(
+                                solicitud = sol,
+                                alAceptar = { alCambiarEstadoSolicitud(sol, "en_ejecucion") },
+                                alRechazar = { alCambiarEstadoSolicitud(sol, "rechazado") }
+                            )
+                        }
+                        run {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = { acuerdosDe = sol.id },
+                                    modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(44.dp))
+                                ) { Text("Presupuesto e historial", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.AzulVerificado) }
+                                // Solo se puede cancelar mientras el trabajo está en ejecución. Una vez marcado como
+                                // terminado, la persona cliente confirma o se reporta un desacuerdo.
+                                if (sol.estado == "en_ejecucion") {
+                                    TextButton(
+                                        onClick = { alCambiarEstadoSolicitud(sol, "cancelada") },
+                                        modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(44.dp))
+                                    ) { Text("Cancelar servicio", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.RojoUrgente) }
+                                }
+                            }
+                        }
+                        if (acuerdosDe == sol.id) DialogoAcuerdos(sol, "trabajador") { acuerdosDe = null }
+                        // Acta #25: seguridad del servicio (reportar, bloquear, aviso a contacto de confianza, 911)
+                        if (usuarioId.isNotBlank() && sol.estado != "rechazado" && sol.estado != "cancelada" && sol.estado != "completado") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TarjetaSeguridadServicio(
+                                usuarioId = usuarioId,
+                                solicitud = sol,
+                                otraParte = sol.nombreCliente,
+                                esEspecialista = true,
+                                alReportar = { alReportarCliente(sol) },
+                                alBloquear = { alBloquearCliente(sol) },
+                                alAbrirCentro = alAbrirSeguridad
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                 }

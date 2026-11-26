@@ -1328,6 +1328,18 @@ object SupabaseService {
         emptyList()
     }
 
+    /**
+     * Centro de notificaciones: los últimos avisos dirigidos a la persona, leídos y sin leer, del más nuevo al más viejo.
+     * Devuelve null si la consulta falló, para no borrar de la pantalla lo que ya se tenía.
+     */
+    suspend fun obtenerNotificaciones(usuarioId: String, limite: Int = 50): List<EventoSolicitud>? = withContext(Dispatchers.IO) {
+        try {
+            val (c, r) = peticionHttp("$REST_URL/eventos_solicitud?destinatario_id=eq.$usuarioId&order=creado_en.desc&limit=$limite")
+            if (c in 200..299) return@withContext if (r.isBlank()) emptyList() else parsearEventos(JSONArray(r))
+        } catch (_: Exception) {}
+        null
+    }
+
     suspend fun marcarAvisosLeidos(usuarioId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             peticionHttp("$REST_URL/eventos_solicitud?destinatario_id=eq.$usuarioId&leido=eq.false", "PATCH",

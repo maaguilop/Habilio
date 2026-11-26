@@ -169,9 +169,12 @@ fun HabilioApp() {
     var mensajeEnvioSolicitud by remember { mutableStateOf("") }
     // Acta #13: solicitud que se está por cancelar (abre el diálogo con motivo)
     var solicitudACancelar by remember { mutableStateOf<SolicitudItem?>(null) }
-    // Acta #13: avisos internos pendientes
-    var avisosPendientes by remember { mutableStateOf<List<EventoSolicitud>>(emptyList()) }
-    var mostrarAvisos by remember { mutableStateOf(false) }
+    // Acta #13: centro de notificaciones (últimos avisos, leídos y sin leer) y a qué solicitud llevar al tocarlos
+    var notificaciones by remember { mutableStateOf<List<EventoSolicitud>>(emptyList()) }
+    var mostrarNotificaciones by remember { mutableStateOf(false) }
+    var cargandoNotificaciones by remember { mutableStateOf(false) }
+    var solicitudDestacada by remember { mutableStateOf<SolicitudDestacada?>(null) }
+    var enfocarAcuerdosSeguimiento by remember { mutableStateOf(false) }
     // Acta #14: reseña que se va a reportar
     var resenaAReportar by remember { mutableStateOf<ResenaItem?>(null) }
 
@@ -220,8 +223,7 @@ fun HabilioApp() {
                 solicitudEnSeguimiento?.let { seg ->
                     solicitudEnSeguimiento = solicitudesUsuario.find { it.id == seg.id } ?: seg
                 }
-                val avisos = SupabaseService.obtenerAvisosPendientes(user.id)
-                if (avisos.isNotEmpty() || EstadoRed.fallos == fallosAlInicio) avisosPendientes = avisos
+                SupabaseService.obtenerNotificaciones(user.id)?.let { notificaciones = it }
             }
             falloCarga = EstadoRed.fallos != fallosAlInicio
 
@@ -252,12 +254,92 @@ fun HabilioApp() {
         }
     }
 
+    // Notificaciones: se revisan cada 45 s mientras la app está a la vista (no gasta datos en segundo plano).
+    // Si llegó un aviso de una solicitud que todavía no está en la lista (por ejemplo, una nueva), se actualiza la lista.
+    val ciclodeVida = (contexto as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+    LaunchedEffect(usuarioActual?.id) {
+        val idUsuario = usuarioActual?.id ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(45_000)
+            val aLaVista = ciclodeVida?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ?: true
+            if (!aLaVista || !EstadoRed.hayRed) continue
+            val nuevas = SupabaseService.obtenerNotificaciones(idUsuario) ?: continue
+            if (usuarioActual?.id != idUsuario) break
+            val conocidas = notificaciones.map { it.id }.toSet()
+            val llegaronNuevas = nuevas.any { !it.leido && it.id !in conocidas }
+            notificaciones = nuevas
+            if (llegaronNuevas) {
+                val yo = usuarioActual ?: break
+                val frescas = SupabaseService.obtenerSolicitudesUsuario(usuarioId = yo.id, esTrabajador = yo.rol == "trabajador")
+                if (frescas.isNotEmpty()) solicitudesUsuario = frescas
+            }
+        }
+    }
+
+    fun actualizarNotificaciones() {
+        val id = usuarioActual?.id ?: return
+        scope.launch {
+            cargandoNotificaciones = true
+            SupabaseService.obtenerNotificaciones(id)?.let { notificaciones = it }
+            cargandoNotificaciones = false
+        }
+    }
+
+    /** Las notificaciones se marcan como leídas al cerrar la ventana, así se distinguen las nuevas mientras se revisan. */
+    fun cerrarNotificaciones() {
+        mostrarNotificaciones = false
+        val id = usuarioActual?.id ?: return
+        if (notificaciones.any { !it.leido }) {
+            notificaciones = notificaciones.map { it.copy(leido = true) }
+            scope.launch { SupabaseService.marcarAvisosLeidos(id) }
+        }
+    }
+
+    fun abrirNotificaciones() {
+        mostrarNotificaciones = true
+        actualizarNotificaciones()
+    }
+
+    /**
+     * Lleva a la solicitud del aviso: la persona cliente va a su seguimiento y la especialista a su lista, con la
+     * tarjeta resaltada. Si el aviso es de presupuesto o desacuerdo, se abre directo "Presupuesto e historial".
+     */
+    fun abrirSolicitudDesdeNotificacion(ev: EventoSolicitud) {
+        val yo = usuarioActual ?: return
+        cerrarNotificaciones()
+        scope.launch {
+            var sol = solicitudesUsuario.find { it.id == ev.solicitudId }
+            if (sol == null) {
+                // Puede ser una solicitud que llegó después de la última actualización
+                val frescas = SupabaseService.obtenerSolicitudesUsuario(usuarioId = yo.id, esTrabajador = yo.rol == "trabajador")
+                if (frescas.isNotEmpty()) solicitudesUsuario = frescas
+                sol = frescas.find { it.id == ev.solicitudId }
+            }
+            if (sol == null) {
+                mostrarAviso("No encontramos esa solicitud. Es posible que ya no esté disponible.")
+                return@launch
+            }
+            val aAcuerdos = ev.tipo in TIPOS_AVISO_DE_ACUERDOS
+            if (yo.rol == "trabajador") {
+                solicitudDestacada = SolicitudDestacada(sol.id, aAcuerdos)
+                pantallaActual = RutaHabilio.SOLICITUDES_TRABAJADOR
+            } else {
+                solicitudEnSeguimiento = sol
+                enfocarAcuerdosSeguimiento = aAcuerdos
+                pantallaActual = RutaHabilio.SEGUIMIENTO_SOLICITUD
+            }
+        }
+    }
+
     fun cerrarSesionYVolverInicio() {
         SupabaseService.cerrarSesionToken()
         usuarioActual = null
         // Nada de la cuenta anterior debe quedar en memoria para la siguiente persona que inicie sesión
         solicitudesUsuario = emptyList()
-        avisosPendientes = emptyList()
+        notificaciones = emptyList()
+        mostrarNotificaciones = false
+        solicitudDestacada = null
+        enfocarAcuerdosSeguimiento = false
         bloqueados = emptyList()
         trabajadorSeleccionado = null
         solicitudEnSeguimiento = null
@@ -362,11 +444,15 @@ fun HabilioApp() {
 
     // Aplica el escalado tipográfico elegido a toda la aplicación
     val densidadBase = LocalDensity.current
+    val campana = if (usuarioActual != null) {
+        CampanaNotificaciones(noLeidas = notificaciones.count { !it.leido }, alAbrir = { abrirNotificaciones() })
+    } else null
     CompositionLocalProvider(
         LocalDensity provides Density(
             density = densidadBase.density,
             fontScale = densidadBase.fontScale * escalaTexto
-        )
+        ),
+        LocalCampanaNotificaciones provides campana
     ) {
         MaterialTheme(
             colorScheme = (if (usarOscuro) darkColorScheme() else lightColorScheme()).copy(
@@ -600,6 +686,8 @@ fun HabilioApp() {
                                     bloqueoObjetivo = ObjetivoReporte(solActual.trabajadorId, solActual.nombreTrabajador, solActual.id, true)
                                 },
                                 alAbrirSeguridad = { mostrarCentroSeguridad = true },
+                                enfocarAcuerdos = enfocarAcuerdosSeguimiento,
+                                alAcuerdosEnfocados = { enfocarAcuerdosSeguimiento = false },
                                 alVerPerfilTrabajador = {
                                     if (espAsociado != null) {
                                         trabajadorSeleccionado = espAsociado
@@ -638,6 +726,8 @@ fun HabilioApp() {
                         alReportarCliente = { s -> reporteObjetivo = ObjetivoReporte(s.clienteId, s.nombreCliente, s.id, false) },
                         alBloquearCliente = { s -> bloqueoObjetivo = ObjetivoReporte(s.clienteId, s.nombreCliente, s.id, false) },
                         alAbrirSeguridad = { mostrarCentroSeguridad = true },
+                        solicitudDestacada = solicitudDestacada,
+                        alDestacadaAtendida = { solicitudDestacada = null },
                         alIrAMiTaller = {
                             recargarDatosGlobales()
                             pantallaActual = RutaHabilio.TALLER_TRABAJADOR
@@ -839,30 +929,6 @@ fun HabilioApp() {
                     )
                 }
 
-                if (avisosPendientes.isNotEmpty() && usuarioActual != null && !mostrarAvisos) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 64.dp, end = 12.dp),
-                        contentAlignment = Alignment.TopEnd
-                    ) {
-                        Surface(
-                            onClick = { mostrarAvisos = true },
-                            shape = RoundedCornerShape(20.dp),
-                            color = HabilioTheme.AmarilloPrimario,
-                            shadowElevation = 4.dp,
-                            modifier = Modifier.heightIn(min = HabilioTheme.alturaMinima(44.dp))
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Notifications, contentDescription = null, tint = HabilioTheme.TextoSobreAmarillo, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    if (avisosPendientes.size == 1) "1 aviso nuevo" else "${avisosPendientes.size} avisos nuevos",
-                                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoSobreAmarillo
-                                )
-                            }
-                        }
-                    }
-                }
-
                 solicitudACancelar?.let { sol ->
                     val rolActor = usuarioActual?.rol ?: "cliente"
                     DialogoCancelacion(
@@ -887,15 +953,14 @@ fun HabilioApp() {
                     )
                 }
 
-                if (mostrarAvisos) {
-                    DialogoAvisos(
-                        avisos = avisosPendientes,
-                        alCerrar = {
-                            mostrarAvisos = false
-                            usuarioActual?.id?.let { id ->
-                                scope.launch { SupabaseService.marcarAvisosLeidos(id); avisosPendientes = emptyList() }
-                            }
-                        }
+                if (mostrarNotificaciones && usuarioActual != null) {
+                    DialogoNotificaciones(
+                        notificaciones = notificaciones,
+                        solicitudes = solicitudesUsuario,
+                        cargando = cargandoNotificaciones,
+                        alVerSolicitud = { ev -> abrirSolicitudDesdeNotificacion(ev) },
+                        alActualizar = { actualizarNotificaciones() },
+                        alCerrar = { cerrarNotificaciones() }
                     )
                 }
 

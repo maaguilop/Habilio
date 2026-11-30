@@ -1505,7 +1505,30 @@ object SupabaseService {
         emptyList()
     }
 
-    suspend fun abrirDesacuerdo(solicitud: SolicitudItem, rol: String, motivo: String, descripcion: String): Result<Unit> =
+    /** Motivo neutral con que se cancela una solicitud al bloquear (la otra parte no ve que fue bloqueada). */
+    const val MOTIVO_CIERRE_POR_BLOQUEO = "Solicitud cerrada por la otra persona"
+    /** Días que tiene la otra parte para reportar un desacuerdo sobre una solicitud cerrada al bloquear. */
+    const val DIAS_DESACUERDO_TRAS_CIERRE = 7L
+    const val MOTIVO_REVISION_POR_BLOQUEO = "Contacto cerrado con el trabajo ya terminado"
+
+    /**
+     * Si alguien bloquea a la otra parte cuando el trabajo ya se marcó como terminado, la solicitud NO se cancela:
+     * se abre un desacuerdo que pasa directo a revisión del equipo Habilio, para que nadie use el bloqueo para no pagar
+     * y quien bloquea no tenga que volver a tratar directamente con la otra persona.
+     */
+    suspend fun enviarARevisionPorBloqueo(solicitud: SolicitudItem, rolQuienBloquea: String): Boolean =
+        abrirDesacuerdo(
+            solicitud, rolQuienBloquea, MOTIVO_REVISION_POR_BLOQUEO,
+            "Una de las partes cerró el contacto cuando el trabajo ya estaba marcado como terminado. Habilio no cancela " +
+                "un trabajo ya realizado: el caso pasa a revisión del equipo y ambas partes pueden agregar su versión.",
+            escalado = true
+        ).isSuccess
+
+    suspend fun abrirDesacuerdo(
+        solicitud: SolicitudItem, rol: String, motivo: String, descripcion: String,
+        /** True para enviarlo directo a revisión del equipo Habilio (cuando ya no hay contacto entre las partes). */
+        escalado: Boolean = false
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
                 if (descripcion.trim().length < 20) {
@@ -1513,11 +1536,12 @@ object SupabaseService {
                 }
                 val p = JSONObject().apply {
                     put("solicitud_id", solicitud.id); put("abierto_por_rol", rol)
-                    put("motivo", motivo); put("descripcion", descripcion.trim()); put("estado", "abierto")
+                    put("motivo", motivo); put("descripcion", descripcion.trim())
+                    put("estado", if (escalado) "escalado" else "abierto")
                 }
                 val (c, r) = peticionHttp("$REST_URL/desacuerdos", "POST", p.toString())
                 if (c !in 200..299) return@withContext Result.failure(Exception("No se pudo registrar el desacuerdo (Código $c): $r"))
-                registrarEvento(solicitud.id, rol, TipoEvento.DESACUERDO_ABIERTO, motivo,
+                registrarEvento(solicitud.id, rol, if (escalado) TipoEvento.DESACUERDO_ESCALADO else TipoEvento.DESACUERDO_ABIERTO, motivo,
                     if (rol == "cliente") solicitud.trabajadorId else solicitud.clienteId)
                 Result.success(Unit)
             } catch (e: Exception) { Result.failure(e) }
@@ -1534,9 +1558,11 @@ object SupabaseService {
             }
             val ok = peticionHttp("$REST_URL/desacuerdos?id=eq.${desacuerdo.id}", "PATCH", p.toString()).first in 200..299
             if (ok) {
-                val tipo = when (nuevoEstado) {
-                    "respondido" -> TipoEvento.DESACUERDO_RESPONDIDO
-                    "resuelto" -> TipoEvento.DESACUERDO_RESUELTO
+                val tipo = when {
+                    // Agregar la versión propia a un caso que ya está en revisión cuenta como respuesta
+                    nuevoEstado == "escalado" && desacuerdo.estado == "escalado" -> TipoEvento.DESACUERDO_RESPONDIDO
+                    nuevoEstado == "respondido" -> TipoEvento.DESACUERDO_RESPONDIDO
+                    nuevoEstado == "resuelto" -> TipoEvento.DESACUERDO_RESUELTO
                     else -> TipoEvento.DESACUERDO_ESCALADO
                 }
                 registrarEvento(solicitud.id, rol, tipo, respuesta,

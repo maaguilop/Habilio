@@ -113,6 +113,7 @@ fun ModalSolicitarServicio(
     var esUrgente by remember { mutableStateOf(borrador?.leerBool("urgente", false) ?: false) }
     var confirmo by remember { mutableStateOf(false) }
     var intentoAvanzar by remember { mutableStateOf(false) }
+    var intentoEnviar by remember { mutableStateOf(false) }
     val fotos = remember { mutableStateListOf<Uri>() }
 
     val selectorFotos = rememberLauncherForActivityResult(
@@ -305,7 +306,11 @@ fun ModalSolicitarServicio(
                 BotonPrimarioHabilio(
                     texto = "Revisar solicitud",
                     mostrarFlecha = true,
-                    alClick = { intentoAvanzar = true; if (formularioValido) paso = 1 }
+                    alClick = {
+                        intentoAvanzar = true
+                        // Acta #27: dos vibraciones si falta algo; los campos con error se marcan en rojo
+                        if (formularioValido) paso = 1 else Vibracion.faltaAlgo(contextoModal)
+                    }
                 )
             } else {
                 // ---------- Paso 2: resumen y confirmación explícita ----------
@@ -342,6 +347,10 @@ fun ModalSolicitarServicio(
                         modifier = Modifier.padding(top = 12.dp)
                     )
                 }
+                if (intentoEnviar && !confirmo) {
+                    Text("Marca la casilla de confirmación para enviar tu solicitud.",
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.RojoUrgente)
+                }
 
                 if (!EstadoRed.hayRed) {
                     Spacer(Modifier.height(8.dp))
@@ -357,8 +366,12 @@ fun ModalSolicitarServicio(
                 Spacer(Modifier.height(14.dp))
                 BotonPrimarioHabilio(
                     texto = if (enviando) "Enviando…" else if (hayErrorEnvio) "Reintentar envío" else "Enviar solicitud",
-                    habilitado = confirmo && !enviando,
-                    alClick = { alConfirmarSolicitud(descripcion.trim(), armarUbicacionSolicitud(ubicacion, direccionExacta, compartirDireccionExacta), montoFinal, esUrgente, fotos.toList()) }
+                    habilitado = !enviando,
+                    alClick = {
+                        intentoEnviar = true
+                        if (!confirmo) { Vibracion.faltaAlgo(contextoModal); return@BotonPrimarioHabilio }
+                        alConfirmarSolicitud(descripcion.trim(), armarUbicacionSolicitud(ubicacion, direccionExacta, compartirDireccionExacta), montoFinal, esUrgente, fotos.toList())
+                    }
                 )
                 TextButton(onClick = { paso = 0 }, enabled = !enviando, modifier = Modifier.fillMaxWidth()) {
                     Text("Corregir datos", color = HabilioTheme.TextoSecundario)

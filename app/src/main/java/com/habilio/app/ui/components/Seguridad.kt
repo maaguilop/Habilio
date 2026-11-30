@@ -232,8 +232,8 @@ private fun nombreEstado(estado: String) = when (estado) {
 }
 
 /**
- * Confirmación antes de bloquear. Explica qué pasa y, si hay solicitudes abiertas con esa persona,
- * las enumera y avisa que se van a cerrar, para que la persona confirme sabiendo lo que ocurrirá.
+ * Confirmación antes de bloquear. Explica qué pasa y, si hay solicitudes abiertas con esa persona, enumera
+ * cuáles se van a cancelar y cuáles (trabajos ya terminados) pasan a revisión del equipo en lugar de cancelarse.
  */
 @Composable
 fun DialogoConfirmarBloqueo(
@@ -251,16 +251,20 @@ fun DialogoConfirmarBloqueo(
         ) {
             EncabezadoModal(titulo = "¿Bloquear a ${objetivo.nombre}?", icono = Icons.Default.Block, alCerrar = alCerrar)
 
-            if (solicitudesAbiertas.isNotEmpty()) {
+            // Lo que todavía no se termina se cancela; lo que ya se marcó como terminado pasa a revisión del equipo
+            val seCancelan = solicitudesAbiertas.filter { it.estado != "esperando_confirmacion" }
+            val aRevision = solicitudesAbiertas.filter { it.estado == "esperando_confirmacion" }
+
+            if (seCancelan.isNotEmpty()) {
                 HabilioTarjeta(colorFondo = HabilioTheme.FondoRojoSuave, radioEsquina = 12.dp, paddingInterno = 12.dp) {
                     Text(
-                        if (solicitudesAbiertas.size == 1) "Se cerrará 1 solicitud abierta con esta persona:"
-                        else "Se cerrarán ${solicitudesAbiertas.size} solicitudes abiertas con esta persona:",
+                        if (seCancelan.size == 1) "Se cerrará 1 solicitud con esta persona:"
+                        else "Se cerrarán ${seCancelan.size} solicitudes con esta persona:",
                         fontSize = 14.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoPrimario,
                         modifier = Modifier.semantics { heading() }
                     )
                     Spacer(Modifier.height(6.dp))
-                    solicitudesAbiertas.forEach { s ->
+                    seCancelan.forEach { s ->
                         Text(
                             "• ${s.oficioEtiqueta.ifBlank { "Servicio" }} (${nombreEstado(s.estado)})",
                             fontSize = 13.sp, lineHeight = 18.sp, color = HabilioTheme.TextoPrimario
@@ -268,8 +272,39 @@ fun DialogoConfirmarBloqueo(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Quedarán como canceladas en el historial. La otra persona verá que la solicitud se cerró, pero no que la bloqueaste.",
+                        "Quedarán como canceladas en el historial. La otra persona verá que la solicitud se cerró, pero no que la bloqueaste." +
+                            if (seCancelan.any { it.estado == "en_ejecucion" })
+                                " Si un trabajo ya estaba en ejecución, podrá reportar un desacuerdo durante " +
+                                    "${SupabaseService.DIAS_DESACUERDO_TRAS_CIERRE} días; ese reporte lo revisa el equipo Habilio, no te llega para que lo contestes."
+                            else "",
                         fontSize = 12.sp, lineHeight = 17.sp, color = HabilioTheme.TextoSecundario
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (aRevision.isNotEmpty()) {
+                HabilioTarjeta(colorFondo = HabilioTheme.FondoAzulSuave, colorBorde = HabilioTheme.AzulVerificado,
+                    radioEsquina = 12.dp, paddingInterno = 12.dp) {
+                    Text(
+                        if (aRevision.size == 1) "1 trabajo ya terminado NO se cancelará:"
+                        else "${aRevision.size} trabajos ya terminados NO se cancelarán:",
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoPrimario,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    aRevision.forEach { s ->
+                        Text(
+                            "• ${s.oficioEtiqueta.ifBlank { "Servicio" }} (${nombreEstado(s.estado)})",
+                            fontSize = 13.sp, lineHeight = 18.sp, color = HabilioTheme.TextoPrimario
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "La persona ya marcó ese trabajo como terminado, así que pasará a revisión del equipo Habilio. " +
+                            "No tendrás que volver a tratar directamente con ella: cada parte puede dejar su versión en " +
+                            "\"Presupuesto e historial\" y el equipo decide. Si el trabajo sí quedó bien, todavía puedes confirmarlo.",
+                        fontSize = 12.sp, lineHeight = 17.sp, color = HabilioTheme.TextoPrimario
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -297,8 +332,11 @@ fun DialogoConfirmarBloqueo(
                 colors = ButtonDefaults.buttonColors(containerColor = HabilioTheme.RojoUrgente, contentColor = Color.White)
             ) {
                 Text(
-                    if (solicitudesAbiertas.isEmpty()) "Bloquear"
-                    else "Bloquear y cerrar ${if (solicitudesAbiertas.size == 1) "la solicitud" else "las solicitudes"}",
+                    when {
+                        solicitudesAbiertas.isEmpty() -> "Bloquear"
+                        seCancelan.isEmpty() -> "Bloquear y enviar a revisión"
+                        else -> "Bloquear y cerrar ${if (seCancelan.size == 1) "la solicitud" else "las solicitudes"}"
+                    },
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -421,10 +459,16 @@ fun TarjetaSeguridadServicio(
     esEspecialista: Boolean,
     alReportar: () -> Unit,
     alBloquear: () -> Unit,
-    alAbrirCentro: () -> Unit
+    alAbrirCentro: () -> Unit,
+    bloqueado: Boolean = false,
+    alDesbloquear: () -> Unit = {}
 ) {
     val contexto = androidx.compose.ui.platform.LocalContext.current
     HabilioTarjeta(radioEsquina = 14.dp, paddingInterno = 14.dp, colorFondo = HabilioTheme.SuperficieInput) {
+        if (bloqueado) {
+            AvisoPersonaBloqueada(nombre = otraParte, alDesbloquear = alDesbloquear, bloqueadoEsEspecialista = !esEspecialista)
+            Spacer(Modifier.height(10.dp))
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Shield, contentDescription = null, tint = HabilioTheme.AzulVerificado, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
@@ -467,12 +511,78 @@ fun TarjetaSeguridadServicio(
             TextButton(onClick = alReportar, modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
                 Text("Reportar", color = HabilioTheme.RojoUrgente, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
-            TextButton(onClick = alBloquear, modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
-                Text("Bloquear", color = HabilioTheme.TextoPrimario, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            if (!bloqueado) {
+                TextButton(onClick = alBloquear, modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
+                    Text("Bloquear", color = HabilioTheme.TextoPrimario, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             }
             TextButton(onClick = alAbrirCentro, modifier = Modifier.weight(1f).heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
                 Text("Ayuda", color = HabilioTheme.AzulVerificado, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
+        }
+    }
+}
+
+/**
+ * Franja que indica que la persona está bloqueada, con el botón para desbloquearla. Se muestra en su perfil y en
+ * las solicitudes con ella, para que quede claro por qué no aparece en búsquedas ni puede enviar solicitudes.
+ */
+@Composable
+fun AvisoPersonaBloqueada(nombre: String, alDesbloquear: () -> Unit, bloqueadoEsEspecialista: Boolean = true) {
+    HabilioTarjeta(
+        colorFondo = HabilioTheme.FondoRojoSuave, colorBorde = HabilioTheme.RojoUrgente,
+        radioEsquina = 12.dp, paddingInterno = 12.dp
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Block, contentDescription = null, tint = HabilioTheme.RojoUrgente, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Bloqueaste a $nombre", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoPrimario,
+                modifier = Modifier.weight(1f).semantics { heading() })
+        }
+        Text(
+            if (bloqueadoEsEspecialista) "No aparece en tus búsquedas y no puedes enviarle solicitudes. No se le avisó que la bloqueaste."
+            else "No puede enviarte nuevas solicitudes. No se le avisó que la bloqueaste.",
+            fontSize = 12.sp, lineHeight = 17.sp, color = HabilioTheme.TextoPrimario, modifier = Modifier.padding(top = 4.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = alDesbloquear,
+            modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(46.dp)),
+            border = BorderStroke(1.dp, HabilioTheme.RojoUrgente)
+        ) {
+            Icon(Icons.Default.LockOpen, contentDescription = null, tint = HabilioTheme.RojoUrgente, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Desbloquear", color = HabilioTheme.RojoUrgente, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+    }
+}
+
+/** Confirmación antes de desbloquear: qué vuelve a pasar y qué no cambia. */
+@Composable
+fun DialogoConfirmarDesbloqueo(nombre: String, quienDesbloqueaEsEspecialista: Boolean, alCerrar: () -> Unit, alConfirmar: () -> Unit) {
+    DialogoHabilio(onDismissRequest = alCerrar, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        HabilioTarjeta(
+            radioEsquina = 24.dp, paddingInterno = 20.dp,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .heightIn(max = altoMaximoVentana()).verticalScroll(rememberScrollState())
+        ) {
+            EncabezadoModal(titulo = "¿Desbloquear a $nombre?", icono = Icons.Default.LockOpen, alCerrar = alCerrar)
+            val efectos = buildList {
+                if (quienDesbloqueaEsEspecialista) add("Podrá volver a enviarte solicitudes.")
+                else {
+                    add("Volverá a aparecer en tus búsquedas.")
+                    add("Podrás volver a enviarle solicitudes.")
+                }
+                add("Las solicitudes que se cerraron al bloquear no se reabren.")
+                add("No se le avisará que la desbloqueaste. Puedes volver a bloquearla cuando quieras.")
+            }
+            efectos.forEach { Text("• $it", fontSize = 14.sp, lineHeight = 20.sp, color = HabilioTheme.TextoPrimario) }
+            Spacer(Modifier.height(16.dp))
+            BotonPrimarioHabilio("Desbloquear", alClick = alConfirmar)
+            TextButton(
+                onClick = alCerrar,
+                modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(48.dp))
+            ) { Text("Mantener bloqueo", color = HabilioTheme.TextoSecundario) }
         }
     }
 }
@@ -499,12 +609,20 @@ fun TarjetaSeguridadPerfil(totalBloqueados: Int, alAbrirCentro: () -> Unit) {
 
 /** Menú de tres puntos en un perfil: reportar conducta o bloquear. */
 @Composable
-fun MenuSeguridadUsuario(alReportar: () -> Unit, alBloquear: () -> Unit) {
+fun MenuSeguridadUsuario(
+    alReportar: () -> Unit,
+    alBloquear: () -> Unit,
+    /** Si ya está bloqueada, el menú ofrece desbloquear en lugar de bloquear. */
+    bloqueado: Boolean = false,
+    alDesbloquear: () -> Unit = {}
+) {
     var abierto by remember { mutableStateOf(false) }
     val densidadApp = LocalDensity.current
     Box {
         IconButton(onClick = { abierto = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Más opciones: reportar o bloquear", tint = HabilioTheme.TextoPrimario)
+            Icon(Icons.Default.MoreVert,
+                contentDescription = if (bloqueado) "Más opciones: reportar o desbloquear" else "Más opciones: reportar o bloquear",
+                tint = HabilioTheme.TextoPrimario)
         }
         DropdownMenu(expanded = abierto, onDismissRequest = { abierto = false }) {
             CompositionLocalProvider(LocalDensity provides densidadApp) {
@@ -513,11 +631,19 @@ fun MenuSeguridadUsuario(alReportar: () -> Unit, alBloquear: () -> Unit) {
                 leadingIcon = { Icon(Icons.Default.Report, contentDescription = null) },
                 onClick = { abierto = false; alReportar() }
             )
-            DropdownMenuItem(
-                text = { Text("Bloquear") },
-                leadingIcon = { Icon(Icons.Default.Block, contentDescription = null) },
-                onClick = { abierto = false; alBloquear() }
-            )
+            if (bloqueado) {
+                DropdownMenuItem(
+                    text = { Text("Desbloquear") },
+                    leadingIcon = { Icon(Icons.Default.LockOpen, contentDescription = null) },
+                    onClick = { abierto = false; alDesbloquear() }
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text("Bloquear") },
+                    leadingIcon = { Icon(Icons.Default.Block, contentDescription = null) },
+                    onClick = { abierto = false; alBloquear() }
+                )
+            }
             }
         }
     }

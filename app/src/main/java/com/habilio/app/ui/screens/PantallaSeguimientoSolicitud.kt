@@ -101,7 +101,9 @@ fun PantallaSeguimientoSolicitud(
     alAbrirSeguridad: () -> Unit = {},
     /** True cuando se llega desde una notificación de presupuesto o desacuerdo: se baja hasta esa sección. */
     enfocarAcuerdos: Boolean = false,
-    alAcuerdosEnfocados: () -> Unit = {}
+    alAcuerdosEnfocados: () -> Unit = {},
+    especialistaBloqueado: Boolean = false,
+    alDesbloquearEspecialista: () -> Unit = {}
 ) {
     val ubicadorAcuerdos = remember { BringIntoViewRequester() }
     LaunchedEffect(enfocarAcuerdos, solicitud.id) {
@@ -400,7 +402,9 @@ fun PantallaSeguimientoSolicitud(
                     esEspecialista = false,
                     alReportar = alReportarEspecialista,
                     alBloquear = alBloquearEspecialista,
-                    alAbrirCentro = alAbrirSeguridad
+                    alAbrirCentro = alAbrirSeguridad,
+                    bloqueado = especialistaBloqueado,
+                    alDesbloquear = alDesbloquearEspecialista
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }

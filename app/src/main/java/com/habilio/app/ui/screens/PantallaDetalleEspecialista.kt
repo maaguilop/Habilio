@@ -96,7 +96,10 @@ fun PantallaDetalleEspecialista(
     alIrAMiPerfil: () -> Unit,
     alReportarResena: ((ResenaItem) -> Unit)? = null,
     alReportarEspecialista: (() -> Unit)? = null,
-    alBloquearEspecialista: (() -> Unit)? = null
+    alBloquearEspecialista: (() -> Unit)? = null,
+    /** Acta #25: la persona ya fue bloqueada; se muestra el aviso y la opción de desbloquear. */
+    estaBloqueado: Boolean = false,
+    alDesbloquearEspecialista: () -> Unit = {}
 ) {
     val tieneEvidencia = evidencias.isNotEmpty()
     val trabajos = remember(evidencias) { agruparEvidencias(evidencias) }
@@ -140,13 +143,21 @@ fun PantallaDetalleEspecialista(
                         )
                         // Acta #25: reportar conducta o bloquear desde el perfil
                         if (alReportarEspecialista != null && alBloquearEspecialista != null) {
-                            MenuSeguridadUsuario(alReportar = alReportarEspecialista, alBloquear = alBloquearEspecialista)
+                            MenuSeguridadUsuario(
+                                alReportar = alReportarEspecialista, alBloquear = alBloquearEspecialista,
+                                bloqueado = estaBloqueado, alDesbloquear = alDesbloquearEspecialista
+                            )
                         }
                     }
                 }
             )
 
             Spacer(modifier = Modifier.height(8.dp))
+
+            if (estaBloqueado) {
+                AvisoPersonaBloqueada(nombre = especialista.nombre, alDesbloquear = alDesbloquearEspecialista)
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             HabilioTarjeta {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -186,6 +197,14 @@ fun PantallaDetalleEspecialista(
                         etiqueta = "Trabajos",
                         colorValor = HabilioTheme.AzulVerificado,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+                // Ajuste al hallazgo 15: las estrellas solo cuentan completas con trabajos publicados que las respalden
+                if (resenas.isNotEmpty() && trabajos.size < TRABAJOS_PARA_CALIFICACION_COMPLETA) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Calificación aún incompleta: tiene ${trabajos.size} de $TRABAJOS_PARA_CALIFICACION_COMPLETA trabajos con fotos publicados.",
+                        fontSize = 12.sp, color = HabilioTheme.TextoSecundario, lineHeight = 16.sp
                     )
                 }
             }
@@ -261,10 +280,18 @@ fun PantallaDetalleEspecialista(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            BotonPrimarioHabilio(
-                texto = "Solicitar Servicio",
-                alClick = alAbrirModalSolicitar
-            )
+            if (estaBloqueado) {
+                Text(
+                    "Para solicitarle un servicio, primero desbloquéala.",
+                    fontSize = 13.sp, color = HabilioTheme.TextoSecundario, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                BotonPrimarioHabilio(
+                    texto = "Solicitar Servicio",
+                    alClick = alAbrirModalSolicitar
+                )
+            }
 
             Spacer(modifier = Modifier.height(22.dp))
 

@@ -90,6 +90,7 @@ fun PantallaLoginUnificada(
     alVolverInicio: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val contextoLogin = androidx.compose.ui.platform.LocalContext.current
     var telefonoOCorreo by remember { mutableStateOf("") }
     var contrasena by remember { mutableStateOf("") }
     var cargando by remember { mutableStateOf(false) }
@@ -217,9 +218,11 @@ fun PantallaLoginUnificada(
                         val res = SupabaseService.iniciarSesion(telefonoOCorreo, contrasena)
                         cargando = false
                         res.onSuccess {
+                            Vibracion.exito(contextoLogin)
                             LimitadorIntentosLogin.registrarExito()
                             alLoginExitoso(it)
                         }.onFailure {
+                            Vibracion.error(contextoLogin)
                             LimitadorIntentosLogin.registrarFallo()
                             segundosBloqueo = LimitadorIntentosLogin.segundosRestantes()
                             mensajeError = it.message ?: "Error al iniciar sesión"

@@ -154,7 +154,10 @@ fun redactarNotificacion(e: EventoSolicitud, sol: SolicitudItem?): TextoNotifica
         TipoEvento.CONFIRMADA -> TextoNotificacion("$quien confirmó que el trabajo quedó concluido", "",
             "El servicio quedó cerrado.")
         TipoEvento.CANCELADA -> TextoNotificacion("$quien canceló la solicitud", con("Motivo: "),
-            "La solicitud queda guardada en tu historial.")
+            if (d.startsWith(SupabaseService.MOTIVO_CIERRE_POR_BLOQUEO))
+                "Si ya habías aceptado y avanzado en el trabajo, puedes reportar un desacuerdo durante " +
+                    "${SupabaseService.DIAS_DESACUERDO_TRAS_CIERRE} días en \"Presupuesto e historial\". Va directo a revisión del equipo Habilio."
+            else "La solicitud queda guardada en tu historial.")
         TipoEvento.PRESUPUESTO_PROPUESTO -> TextoNotificacion("$quien te propuso un presupuesto", d,
             "Acéptalo o recházalo en \"Presupuesto e historial\".")
         TipoEvento.PRESUPUESTO_ACEPTADO -> TextoNotificacion("$quien aceptó tu presupuesto", con("Monto acordado: "),
@@ -166,11 +169,34 @@ fun redactarNotificacion(e: EventoSolicitud, sol: SolicitudItem?): TextoNotifica
         TipoEvento.DESACUERDO_RESPONDIDO -> TextoNotificacion("$quien respondió al desacuerdo", con("Respuesta: "),
             "Revisa la respuesta y márcalo como resuelto o envíalo a revisión.")
         TipoEvento.DESACUERDO_RESUELTO -> TextoNotificacion("$quien marcó el desacuerdo como resuelto", "", "")
-        TipoEvento.DESACUERDO_ESCALADO -> TextoNotificacion("$quien envió el desacuerdo a revisión del equipo Habilio",
-            con("Comentario: "), "El equipo Habilio revisará el caso.")
+        TipoEvento.DESACUERDO_ESCALADO -> if (d == SupabaseService.MOTIVO_REVISION_POR_BLOQUEO) {
+            TextoNotificacion(
+                "Tu solicitud con $quien pasó a revisión del equipo Habilio",
+                "La otra persona cerró el contacto cuando el trabajo ya estaba marcado como terminado. El trabajo no se canceló.",
+                "Agrega tu versión en \"Presupuesto e historial\" para que el equipo la tome en cuenta."
+            )
+        } else TextoNotificacion("$quien envió un desacuerdo a revisión del equipo Habilio",
+            con("Motivo: "), "Puedes agregar tu versión en \"Presupuesto e historial\".")
         else -> TextoNotificacion(textoEvento(e), "", "")
     }
 }
+
+/**
+ * Evento con que se cerró una solicitud al bloquear, si fue así. La parte que NO la cerró puede reportar un
+ * desacuerdo durante [SupabaseService.DIAS_DESACUERDO_TRAS_CIERRE] días si la solicitud ya se había aceptado.
+ */
+fun eventoCierrePorBloqueo(sol: SolicitudItem, eventos: List<EventoSolicitud>): EventoSolicitud? {
+    if (sol.estado != "cancelada") return null
+    return eventos.lastOrNull { it.tipo == TipoEvento.CANCELADA && it.detalle.startsWith(SupabaseService.MOTIVO_CIERRE_POR_BLOQUEO) }
+}
+
+/** Fecha límite para reclamar un cierre por bloqueo, o null si no se puede leer la fecha del evento. */
+fun limiteDesacuerdoTrasCierre(cierre: EventoSolicitud): java.util.Date? = try {
+    val entrada = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    entrada.parse(cierre.creadoEn.take(19))?.let {
+        java.util.Date(it.time + SupabaseService.DIAS_DESACUERDO_TRAS_CIERRE * 24L * 60L * 60L * 1000L)
+    }
+} catch (_: Exception) { null }
 
 /** Avisos que se atienden en "Presupuesto e historial": al abrirlos se lleva a esa sección. */
 val TIPOS_AVISO_DE_ACUERDOS = setOf(
@@ -211,6 +237,44 @@ fun fechaRelativaEvento(iso: String): String {
     } catch (_: Exception) { formatearFechaEvento(iso) }
 }
 
+// ----------------------------------------------------------------------------
+// CALIFICACIÓN COMPLETA (Acta 29/11/2026, ajuste al hallazgo 15)
+// Las estrellas deben poder comprobarse con trabajos reales: la calificación solo cuenta completa cuando la
+// persona especialista tiene al menos 2 trabajos con fotos publicados en su portafolio.
+// ----------------------------------------------------------------------------
+const val TRABAJOS_PARA_CALIFICACION_COMPLETA = 2
+
+/** Calificación de una persona especialista y si ya está respaldada por trabajos publicados. */
+data class EstadoCalificacion(val promedio: Double, val totalResenas: Int, val trabajosPublicados: Int) {
+    val tieneResenas: Boolean get() = totalResenas > 0
+    /** La calificación está respaldada por al menos [TRABAJOS_PARA_CALIFICACION_COMPLETA] trabajos con fotos. */
+    val completa: Boolean get() = trabajosPublicados >= TRABAJOS_PARA_CALIFICACION_COMPLETA
+    val trabajosFaltantes: Int get() = (TRABAJOS_PARA_CALIFICACION_COMPLETA - trabajosPublicados).coerceAtLeast(0)
+    val esCincoEstrellas: Boolean get() = tieneResenas && promedio >= 4.95
+    /** Se avisa a la persona especialista cuando ya tiene reseñas pero le faltan trabajos publicados. */
+    val debeAvisarPublicar: Boolean get() = tieneResenas && !completa
+}
+
+/**
+ * Calcula el estado con las reseñas y las fotos ya cargadas. [trabajosPublicados] cuenta trabajos (un antes/después
+ * es un solo trabajo), no fotos sueltas.
+ */
+fun estadoCalificacion(estrellas: List<Int>, trabajosPublicados: Int, calificacionGuardada: Double = 0.0): EstadoCalificacion =
+    EstadoCalificacion(
+        promedio = if (estrellas.isNotEmpty()) estrellas.average() else calificacionGuardada,
+        totalResenas = estrellas.size,
+        trabajosPublicados = trabajosPublicados
+    )
+
+/** Texto del aviso que ve la persona especialista en "Mi taller" cuando su calificación aún no está completa. */
+fun textoAvisoCalificacionIncompleta(estado: EstadoCalificacion): String {
+    val faltan = if (estado.trabajosFaltantes == 1) "1 trabajo más" else "${estado.trabajosFaltantes} trabajos más"
+    val inicio = if (estado.esCincoEstrellas) "¡Tus clientes te dieron 5 estrellas! "
+    else "Ya tienes ${estado.totalResenas} ${if (estado.totalResenas == 1) "reseña" else "reseñas"}. "
+    return inicio + "Para obtener tu calificación completa, publica al menos $TRABAJOS_PARA_CALIFICACION_COMPLETA trabajos " +
+        "con fotos en tu portafolio. Llevas ${estado.trabajosPublicados} de $TRABAJOS_PARA_CALIFICACION_COMPLETA: te falta $faltan."
+}
+
 fun calcularInsignias(esp: PerfilUsuario, evidencias: List<EvidenciaItem>, resenas: List<ResenaItem>): List<Insignia> {
     val trabajos = agruparEvidencias(evidencias)
     val perfilCompleto = esp.fotoUrl.isNotBlank() && esp.descripcion.isNotBlank() &&
@@ -222,8 +286,9 @@ fun calcularInsignias(esp: PerfilUsuario, evidencias: List<EvidenciaItem>, resen
             trabajos.any { it.esComparativo }, Icons.Default.Compare),
         Insignia("Con reseñas de clientes", "3 o más reseñas de servicios concluidos en Habilio",
             resenas.size >= 3, Icons.Default.RateReview),
-        Insignia("Valoración alta", "Promedio de 4.5 estrellas o más con al menos 5 reseñas",
-            resenas.size >= 5 && esp.calificacion >= 4.5, Icons.Default.Star),
+        Insignia("Valoración alta",
+            "Promedio de 4.5 estrellas o más con al menos 5 reseñas y $TRABAJOS_PARA_CALIFICACION_COMPLETA trabajos con fotos publicados",
+            resenas.size >= 5 && esp.calificacion >= 4.5 && trabajos.size >= TRABAJOS_PARA_CALIFICACION_COMPLETA, Icons.Default.Star),
         Insignia("Perfil completo", "Foto, descripción, especialidad, zona y disponibilidad registradas",
             perfilCompleto, Icons.Default.AssignmentTurnedIn)
     )

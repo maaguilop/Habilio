@@ -202,6 +202,11 @@ fun PantallaPerfilCliente(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Acta 29/11/2026 (#27): vibraciones de confirmación
+            SeccionVibraciones()
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             SeccionApariencia(
                 aparienciaActual = apariencia,
                 alCambiarApariencia = alCambiarApariencia

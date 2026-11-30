@@ -22,6 +22,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +53,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +87,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PantallaTallerTrabajador(
     trabajador: PerfilUsuario?,
@@ -138,6 +144,11 @@ fun PantallaTallerTrabajador(
     var publicacionConError by remember { mutableStateOf(false) }
 
     val trabajos = remember(evidencias) { agruparEvidencias(evidencias) }
+    // Ajuste al hallazgo 15: calificación completa solo con al menos 2 trabajos con fotos publicados
+    val estadoCalif = remember(resenas, trabajos, trabajador) {
+        estadoCalificacion(resenas.map { it.estrellas }, trabajos.size, trabajador?.calificacion ?: 0.0)
+    }
+    val ubicadorPublicar = remember { BringIntoViewRequester() }
 
     val ultimoTrabajoConcluido = solicitudes.firstOrNull { it.estado == "completado" }
 
@@ -287,7 +298,8 @@ fun PantallaTallerTrabajador(
                                 // Calificación propia: promedio de las reseñas visibles (igual que la calcula el servidor)
                                 Text(
                                     text = if (resenas.isEmpty()) "☆ Aún sin reseñas"
-                                    else "★ ${String.format("%.1f", calificacionPropia)} · ${resenas.size} ${if (resenas.size == 1) "reseña" else "reseñas"}",
+                                    else "★ ${String.format("%.1f", calificacionPropia)} · ${resenas.size} ${if (resenas.size == 1) "reseña" else "reseñas"}" +
+                                        if (estadoCalif.completa) "" else " · incompleta",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (resenas.isEmpty()) HabilioTheme.TextoSecundario else HabilioTheme.AmarilloAcentoTexto
@@ -323,6 +335,43 @@ fun PantallaTallerTrabajador(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Ajuste al hallazgo 15: si ya tiene reseñas (por ejemplo, de 5 estrellas) pero menos de 2 trabajos con
+            // fotos, se le indica que publique para obtener su calificación completa.
+            if (estadoCalif.debeAvisarPublicar) {
+                HabilioTarjeta(
+                    colorFondo = HabilioTheme.FondoAmarilloSuave, colorBorde = HabilioTheme.AmarilloPrimario,
+                    radioEsquina = 14.dp, paddingInterno = 14.dp
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Star, contentDescription = null, tint = HabilioTheme.AmarilloAcentoTexto, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Tu calificación aún no está completa", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
+                            color = HabilioTheme.TextoPrimario, modifier = Modifier.weight(1f).semantics { heading() }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(textoAvisoCalificacionIncompleta(estadoCalif), fontSize = 13.sp, lineHeight = 18.sp, color = HabilioTheme.TextoPrimario)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { estadoCalif.trabajosPublicados.coerceAtMost(TRABAJOS_PARA_CALIFICACION_COMPLETA).toFloat() / TRABAJOS_PARA_CALIFICACION_COMPLETA },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = HabilioTheme.AmarilloPrimario, trackColor = HabilioTheme.BordeTarjeta
+                    )
+                    Text(
+                        "Trabajos publicados: ${estadoCalif.trabajosPublicados} de $TRABAJOS_PARA_CALIFICACION_COMPLETA",
+                        fontSize = 12.sp, color = HabilioTheme.TextoSecundario, modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    BotonPrimarioHabilio(
+                        texto = "Publicar un trabajo",
+                        mostrarFlecha = true,
+                        alClick = { scopeTaller.launch { ubicadorPublicar.bringIntoView() } }
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             // Sección de accesibilidad: Tamaño del texto (Modo Trabajador)
             SeccionTamanoTexto(
                 escalaActual = escalaTexto,
@@ -335,6 +384,11 @@ fun PantallaTallerTrabajador(
                 aparienciaActual = apariencia,
                 alCambiarApariencia = alCambiarApariencia
             )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Acta 29/11/2026 (#27): vibraciones de confirmación
+            SeccionVibraciones()
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -362,7 +416,10 @@ fun PantallaTallerTrabajador(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            HabilioTarjeta(colorBorde = HabilioTheme.AmarilloPrimario.copy(alpha = 0.5f)) {
+            HabilioTarjeta(
+                colorBorde = HabilioTheme.AmarilloPrimario.copy(alpha = 0.5f),
+                modifier = Modifier.bringIntoViewRequester(ubicadorPublicar)
+            ) {
                 FilaAdaptable(
                     inicio = {
                         Text("Publicar un trabajo", fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -554,6 +611,22 @@ fun PantallaTallerTrabajador(
 
                 Button(
                     onClick = {
+                        // Acta #27: si falta algo, dos vibraciones y se dice exactamente qué falta
+                        if (!listoParaPublicar) {
+                            val faltantes = buildList {
+                                if (if (modoAntesDespues) fotosAntes.isEmpty() || fotosDespues.isEmpty() else fotoUnica == null)
+                                    add(if (modoAntesDespues) "fotos de antes y de después" else "una foto")
+                                if (tituloNuevaEvidencia.isBlank()) add("el título")
+                                if (descripcionTrabajo.trim().length < 15) add("la descripción (mín. 15 caracteres)")
+                                if (tipoServicioTrabajo.isBlank()) add("el tipo de servicio")
+                                if (!fechaValida) add("una fecha válida")
+                                if (!consentimientoImagenes) add("confirmar el permiso para usar las fotos")
+                            }
+                            Vibracion.faltaAlgo(contextoTaller)
+                            publicacionConError = true
+                            mensajePublicacion = "Para publicar falta: " + faltantes.joinToString(", ") + "."
+                            return@Button
+                        }
                         val fotos = if (modoAntesDespues) {
                             fotosAntes.map { FotoNueva(EtiquetaFoto.ANTES, it) } +
                                     fotosDespues.map { FotoNueva(EtiquetaFoto.DESPUES, it) }
@@ -587,7 +660,7 @@ fun PantallaTallerTrabajador(
                             }
                         }
                     },
-                    enabled = listoParaPublicar,
+                    enabled = !publicando,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = HabilioTheme.alturaMinima(52.dp)),

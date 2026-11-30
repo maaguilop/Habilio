@@ -119,6 +119,7 @@ fun OpcionRadio(texto: String, seleccionada: Boolean, alElegir: () -> Unit) {
 @Composable
 fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
     val scope = rememberCoroutineScope()
+    val contextoAcuerdos = androidx.compose.ui.platform.LocalContext.current
     var eventos by remember { mutableStateOf<List<EventoSolicitud>>(emptyList()) }
     var presupuestos by remember { mutableStateOf<List<PresupuestoItem>>(emptyList()) }
     var desacuerdos by remember { mutableStateOf<List<DesacuerdoItem>>(emptyList()) }
@@ -197,7 +198,8 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                                 onClick = {
                                     scope.launch {
                                         SupabaseService.responderPresupuesto(solicitud, pendiente, rol, true)
-                                            .onFailure { mensaje = it.message ?: "No se pudo aceptar." }
+                                            .onSuccess { Vibracion.exito(contextoAcuerdos) }
+                                            .onFailure { Vibracion.error(contextoAcuerdos); mensaje = it.message ?: "No se pudo aceptar." }
                                         refresco++
                                     }
                                 },
@@ -247,12 +249,17 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                     Spacer(Modifier.height(10.dp))
                     BotonPrimarioHabilio(
                         texto = "Enviar propuesta",
-                        habilitado = monto.toDoubleOrNull()?.let { it > 0 } == true,
                         alClick = {
+                            val montoValido = monto.toDoubleOrNull()?.takeIf { it > 0 }
+                            if (montoValido == null) {
+                                Vibracion.faltaAlgo(contextoAcuerdos)
+                                mensaje = "Escribe el monto total del presupuesto."
+                                return@BotonPrimarioHabilio
+                            }
                             scope.launch {
-                                SupabaseService.proponerPresupuesto(solicitud, rol, monto.toDouble(), desc, cond)
-                                    .onSuccess { formularioAbierto = false; monto = ""; desc = ""; cond = ""; mensaje = "" }
-                                    .onFailure { mensaje = it.message ?: "No se pudo enviar." }
+                                SupabaseService.proponerPresupuesto(solicitud, rol, montoValido, desc, cond)
+                                    .onSuccess { Vibracion.exito(contextoAcuerdos); formularioAbierto = false; monto = ""; desc = ""; cond = ""; mensaje = "" }
+                                    .onFailure { Vibracion.error(contextoAcuerdos); mensaje = it.message ?: "No se pudo enviar." }
                                 refresco++
                             }
                         }
@@ -287,7 +294,13 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                         },
                         fin = {
                             HabilioBadge(
-                                texto = d.estado.uppercase(),
+                                texto = when (d.estado) {
+                                    "abierto" -> "ABIERTO"
+                                    "respondido" -> "RESPONDIDO"
+                                    "resuelto" -> "RESUELTO"
+                                    "escalado" -> "EN REVISIÓN DEL EQUIPO"
+                                    else -> d.estado.uppercase()
+                                },
                                 colorTexto = if (d.estado == "resuelto") HabilioTheme.VerdeExito else HabilioTheme.AmarilloAcentoTexto,
                                 colorFondo = if (d.estado == "resuelto") HabilioTheme.FondoVerdeSuave else HabilioTheme.FondoAmarilloSuave
                             )
@@ -299,6 +312,27 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                     if (d.respuesta.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text("Respuesta de la otra parte: ${d.respuesta}", fontSize = 13.sp, color = HabilioTheme.TextoPrimario)
+                    }
+                    if (d.estado == "escalado") {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "El equipo Habilio revisará este caso con lo que cada parte escriba aquí. " +
+                                "Mientras tanto la solicitud no se cancela.",
+                            fontSize = 12.sp, color = HabilioTheme.AzulVerificado, lineHeight = 17.sp
+                        )
+                    }
+                    // En un caso en revisión, la parte que no lo abrió puede agregar su versión una vez
+                    val puedeAgregarVersion = d.estado == "escalado" && d.abiertoPorRol != rol && d.respuesta.isBlank()
+                    if (puedeAgregarVersion) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(respuesta, { respuesta = it }, label = { Text("Tu versión para el equipo Habilio") }, minLines = 3,
+                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = coloresInputHabilio())
+                        Text("Cuenta qué trabajo hiciste, qué se acordó y cómo puede comprobarse (mín. 10 caracteres).",
+                            fontSize = 11.sp, color = HabilioTheme.TextoSecundario)
+                        Spacer(Modifier.height(6.dp))
+                        BotonPrimarioHabilio("Enviar mi versión", habilitado = respuesta.trim().length >= 10, alClick = {
+                            scope.launch { SupabaseService.actualizarDesacuerdo(solicitud, d, rol, "escalado", respuesta); refresco++ }
+                        })
                     }
                     val esperaMiRespuesta = d.estado == "abierto" && d.abiertoPorRol != rol
                     if (esperaMiRespuesta) {
@@ -326,11 +360,29 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                 }
             }
 
-            val hayAbierto = desacuerdos.any { it.estado == "abierto" || it.estado == "respondido" }
-            if (solicitud.estado in listOf("en_ejecucion", "esperando_confirmacion", "completado") && !hayAbierto) {
+            val hayAbierto = desacuerdos.any { it.estado == "abierto" || it.estado == "respondido" || it.estado == "escalado" }
+            // Si la otra parte cerró la solicitud al bloquear y ya se había aceptado, quien no la cerró puede reclamar
+            // durante unos días. Ese reporte va directo a revisión del equipo, porque ya no hay contacto entre las partes.
+            val cierre = eventoCierrePorBloqueo(solicitud, eventos)
+            val limiteCierre = cierre?.let { limiteDesacuerdoTrasCierre(it) }
+            val puedeReclamarCierre = cierre != null && cierre.actorRol != rol &&
+                eventos.any { it.tipo == TipoEvento.ACEPTADA } &&
+                limiteCierre != null && java.util.Date().before(limiteCierre)
+            if ((solicitud.estado in listOf("en_ejecucion", "esperando_confirmacion", "completado") || puedeReclamarCierre) && !hayAbierto) {
                 var formulario by remember { mutableStateOf(false) }
                 var motivo by remember { mutableStateOf(SupabaseService.MOTIVOS_DESACUERDO.first()) }
                 var detalle by remember { mutableStateOf("") }
+                if (puedeReclamarCierre && limiteCierre != null) {
+                    HabilioTarjeta(colorFondo = HabilioTheme.FondoAzulSuave, colorBorde = HabilioTheme.FondoAzulSuave,
+                        radioEsquina = 12.dp, paddingInterno = 12.dp, modifier = Modifier.padding(bottom = 8.dp)) {
+                        Text(
+                            "La otra persona cerró esta solicitud. Si ya habías avanzado en el trabajo o comprado material, " +
+                                "puedes reportarlo hasta el ${SimpleDateFormat("dd/MM/yyyy", Locale("es", "MX")).format(limiteCierre)}. " +
+                                "Tu reporte va directo a revisión del equipo Habilio.",
+                            fontSize = 12.sp, color = HabilioTheme.TextoPrimario, lineHeight = 17.sp
+                        )
+                    }
+                }
                 if (!formulario) {
                     OutlinedButton(onClick = { formulario = true }, modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
                         Text("Reportar un desacuerdo", color = HabilioTheme.TextoPrimario)
@@ -341,11 +393,16 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                     OutlinedTextField(detalle, { detalle = it }, label = { Text("Cuéntalo con detalle (mín. 20 caracteres)") }, minLines = 3,
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = coloresInputHabilio())
                     Spacer(Modifier.height(8.dp))
-                    BotonPrimarioHabilio("Enviar desacuerdo", habilitado = detalle.trim().length >= 20, alClick = {
+                    BotonPrimarioHabilio("Enviar desacuerdo", alClick = {
+                        if (detalle.trim().length < 20) {
+                            Vibracion.faltaAlgo(contextoAcuerdos)
+                            mensaje = "Cuéntalo con más detalle: llevas ${detalle.trim().length} de 20 caracteres."
+                            return@BotonPrimarioHabilio
+                        }
                         scope.launch {
-                            SupabaseService.abrirDesacuerdo(solicitud, rol, motivo, detalle)
-                                .onSuccess { formulario = false; detalle = ""; mensaje = "" }
-                                .onFailure { mensaje = it.message ?: "No se pudo registrar." }
+                            SupabaseService.abrirDesacuerdo(solicitud, rol, motivo, detalle, escalado = puedeReclamarCierre)
+                                .onSuccess { Vibracion.exito(contextoAcuerdos); formulario = false; detalle = ""; mensaje = "" }
+                                .onFailure { Vibracion.error(contextoAcuerdos); mensaje = it.message ?: "No se pudo registrar." }
                             refresco++
                         }
                     })

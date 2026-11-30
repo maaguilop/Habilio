@@ -105,7 +105,9 @@ fun PantallaSolicitudesTrabajador(
     alBloquearCliente: (SolicitudItem) -> Unit = {},
     alAbrirSeguridad: () -> Unit = {},
     solicitudDestacada: SolicitudDestacada? = null,
-    alDestacadaAtendida: () -> Unit = {}
+    alDestacadaAtendida: () -> Unit = {},
+    idsBloqueados: Set<String> = emptySet(),
+    alDesbloquearCliente: (SolicitudItem) -> Unit = {}
 ) {
     var filtroSeleccionado by remember { mutableStateOf("Todas") }
     // Notificaciones: tarjeta resaltada, "Presupuesto e historial" abierto y desplazamiento hasta la solicitud
@@ -312,7 +314,9 @@ fun PantallaSolicitudesTrabajador(
                                 esEspecialista = true,
                                 alReportar = { alReportarCliente(sol) },
                                 alBloquear = { alBloquearCliente(sol) },
-                                alAbrirCentro = alAbrirSeguridad
+                                alAbrirCentro = alAbrirSeguridad,
+                                bloqueado = sol.clienteId in idsBloqueados,
+                                alDesbloquear = { alDesbloquearCliente(sol) }
                             )
                         }
                     }

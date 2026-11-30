@@ -190,6 +190,7 @@ fun HabilioApp() {
     var bloqueados by remember { mutableStateOf<List<UsuarioBloqueado>>(emptyList()) }
     var reporteObjetivo by remember { mutableStateOf<ObjetivoReporte?>(null) }
     var bloqueoObjetivo by remember { mutableStateOf<ObjetivoReporte?>(null) }
+    var desbloqueoObjetivo by remember { mutableStateOf<UsuarioBloqueado?>(null) }
     var mostrarCentroSeguridad by remember { mutableStateOf(false) }
 
     fun mostrarAviso(texto: String) {
@@ -269,6 +270,7 @@ fun HabilioApp() {
             val llegaronNuevas = nuevas.any { !it.leido && it.id !in conocidas }
             notificaciones = nuevas
             if (llegaronNuevas) {
+                Vibracion.aviso(contexto) // Acta #27: corta y larga, llegó una notificación
                 val yo = usuarioActual ?: break
                 val frescas = SupabaseService.obtenerSolicitudesUsuario(usuarioId = yo.id, esTrabajador = yo.rol == "trabajador")
                 if (frescas.isNotEmpty()) solicitudesUsuario = frescas
@@ -346,6 +348,7 @@ fun HabilioApp() {
         solicitudRecienConfirmada = null
         reporteObjetivo = null
         bloqueoObjetivo = null
+        desbloqueoObjetivo = null
         mostrarCentroSeguridad = false
         falloCarga = false
         claveSolicitud.liberar()
@@ -364,9 +367,13 @@ fun HabilioApp() {
     fun bloquearPersona(obj: ObjetivoReporte) {
         val yo = usuarioActual ?: return
         bloqueados = BloqueosLocales.agregar(contexto, yo.id, UsuarioBloqueado(obj.usuarioId, obj.nombre))
-        // Bloquear también cierra TODAS las solicitudes abiertas con esa persona (sin importar quién bloquea).
-        // El motivo que verá la otra parte es neutral: no se le dice que fue bloqueada.
-        val abiertas = solicitudesAbiertasCon(obj.usuarioId)
+        // Bloquear corta el contacto, pero no borra un trabajo que ya se hizo:
+        // - pendiente o en ejecución: se cancela con un motivo neutral (no se le dice a la otra parte que fue bloqueada);
+        //   si ya estaba en ejecución, la otra parte puede reportar un desacuerdo durante unos días.
+        // - trabajo marcado como terminado: NO se cancela; pasa a revisión del equipo Habilio.
+        val todasAbiertas = solicitudesAbiertasCon(obj.usuarioId)
+        val aRevision = todasAbiertas.filter { it.estado == "esperando_confirmacion" }
+        val abiertas = todasAbiertas.filter { it.estado != "esperando_confirmacion" }
         val miRol = if (yo.rol == "trabajador") "trabajador" else "cliente"
         val idsCerradas = abiertas.map { it.id }.toSet()
         if (idsCerradas.isNotEmpty()) {
@@ -377,9 +384,7 @@ fun HabilioApp() {
                 if (s.id in idsCerradas) solicitudEnSeguimiento = s.copy(estado = "cancelada")
             }
         }
-        if (pantallaActual == RutaHabilio.DETALLE_ESPECIALISTA && trabajadorSeleccionado?.id == obj.usuarioId) {
-            pantallaActual = RutaHabilio.BUSCADOR_CLIENTE
-        }
+        // Si se bloqueó desde su perfil, se queda ahí: el perfil muestra que está bloqueada y la opción de desbloquear
         scope.launch {
             val enviado = SupabaseService.bloquearUsuario(contexto, yo.id, obj.usuarioId)
             var cerradas = 0
@@ -387,15 +392,22 @@ fun HabilioApp() {
                 val ok = if (sol.estado == "pendiente" && miRol == "trabajador") {
                     SupabaseService.cambiarEstadoConEvento(sol, "trabajador", "rechazado")
                 } else {
-                    SupabaseService.cancelarSolicitud(sol, miRol, "Solicitud cerrada por la otra persona", "")
+                    SupabaseService.cancelarSolicitud(sol, miRol, SupabaseService.MOTIVO_CIERRE_POR_BLOQUEO, "")
                 }
                 if (ok) cerradas++
             }
-            if (abiertas.isNotEmpty()) recargarDatosGlobales()
+            var enRevision = 0
+            aRevision.forEach { sol -> if (SupabaseService.enviarARevisionPorBloqueo(sol, miRol)) enRevision++ }
+            if (todasAbiertas.isNotEmpty()) recargarDatosGlobales()
             val textoCierre = when {
                 abiertas.isEmpty() -> ""
                 cerradas == abiertas.size -> if (cerradas == 1) " Se cerró 1 solicitud." else " Se cerraron $cerradas solicitudes."
                 else -> " No se pudieron cerrar ${abiertas.size - cerradas} solicitudes; revisa tu conexión y ciérralas desde la solicitud."
+            } + when {
+                aRevision.isEmpty() -> ""
+                enRevision == aRevision.size -> if (enRevision == 1) " 1 trabajo terminado pasó a revisión del equipo Habilio."
+                    else " $enRevision trabajos terminados pasaron a revisión del equipo Habilio."
+                else -> " No se pudo enviar a revisión ${aRevision.size - enRevision} trabajo(s) terminado(s); revisa tu conexión."
             }
             mostrarAviso(
                 (if (enviado) "Bloqueaste a ${obj.nombre}."
@@ -421,6 +433,14 @@ fun HabilioApp() {
     }
 
     val idsBloqueados = bloqueados.map { it.id }.toSet()
+
+    // Acta #25: desbloquear desde el perfil o desde una solicitud (se pide confirmación antes)
+    fun desbloquearPersona(b: UsuarioBloqueado) {
+        val yo = usuarioActual ?: return
+        bloqueados = BloqueosLocales.quitar(contexto, yo.id, b.id)
+        scope.launch { SupabaseService.desbloquearUsuario(contexto, yo.id, b.id) }
+        mostrarAviso("Desbloqueaste a ${b.nombre}.")
+    }
 
     BackHandler(enabled = pantallaActual != RutaHabilio.INICIO_ROL) {
         when (pantallaActual) {
@@ -604,7 +624,9 @@ fun HabilioApp() {
                                 },
                                 alReportarResena = { resenaAReportar = it },
                                 alReportarEspecialista = { reporteObjetivo = ObjetivoReporte(esp.id, esp.nombre, "", true) },
-                                alBloquearEspecialista = { bloqueoObjetivo = ObjetivoReporte(esp.id, esp.nombre, "", true) }
+                                alBloquearEspecialista = { bloqueoObjetivo = ObjetivoReporte(esp.id, esp.nombre, "", true) },
+                                estaBloqueado = esp.id in idsBloqueados,
+                                alDesbloquearEspecialista = { desbloqueoObjetivo = UsuarioBloqueado(esp.id, esp.nombre) }
                             )
                         } else {
                             pantallaActual = RutaHabilio.BUSCADOR_CLIENTE
@@ -628,7 +650,8 @@ fun HabilioApp() {
                                 if (it.id == solicitud.id) it.copy(estado = "completado") else it
                             }
                             scope.launch {
-                                SupabaseService.cambiarEstadoConEvento(solicitud, "cliente", "completado")
+                                val ok = SupabaseService.cambiarEstadoConEvento(solicitud, "cliente", "completado")
+                                if (ok) Vibracion.exito(contexto) else Vibracion.error(contexto)
                                 recargarDatosGlobales()
                             }
                         },
@@ -667,7 +690,8 @@ fun HabilioApp() {
                                         if (it.id == solActual.id) actualizada else it
                                     }
                                     scope.launch {
-                                        SupabaseService.cambiarEstadoConEvento(solActual, "cliente", "completado")
+                                        val ok = SupabaseService.cambiarEstadoConEvento(solActual, "cliente", "completado")
+                                        if (ok) Vibracion.exito(contexto) else Vibracion.error(contexto)
                                         recargarDatosGlobales()
                                     }
                                 },
@@ -687,6 +711,10 @@ fun HabilioApp() {
                                 },
                                 alAbrirSeguridad = { mostrarCentroSeguridad = true },
                                 enfocarAcuerdos = enfocarAcuerdosSeguimiento,
+                                especialistaBloqueado = solActual.trabajadorId in idsBloqueados,
+                                alDesbloquearEspecialista = {
+                                    desbloqueoObjetivo = UsuarioBloqueado(solActual.trabajadorId, solActual.nombreTrabajador)
+                                },
                                 alAcuerdosEnfocados = { enfocarAcuerdosSeguimiento = false },
                                 alVerPerfilTrabajador = {
                                     if (espAsociado != null) {
@@ -708,6 +736,7 @@ fun HabilioApp() {
                         alCambiarEstadoSolicitud = { solicitud, nuevoEstado ->
                             if ((nuevoEstado == "cancelada" || nuevoEstado == "rechazado") && solicitud.estado == "esperando_confirmacion") {
                                 // Trabajo ya marcado como terminado: no se puede cancelar ni rechazar
+                                Vibracion.faltaAlgo(contexto)
                                 mostrarAviso("El trabajo ya está marcado como terminado. Si hay un problema, usa \"Reportar un desacuerdo\" en Presupuesto e historial.")
                             } else if (nuevoEstado == "cancelada" || (nuevoEstado == "rechazado" && solicitud.estado != "pendiente")) {
                                 // Acta #13: cancelar un servicio ya aceptado exige motivo y deja constancia
@@ -717,7 +746,8 @@ fun HabilioApp() {
                                     if (it.id == solicitud.id) it.copy(estado = nuevoEstado) else it
                                 }
                                 scope.launch {
-                                    SupabaseService.cambiarEstadoConEvento(solicitud, "trabajador", nuevoEstado)
+                                    val ok = SupabaseService.cambiarEstadoConEvento(solicitud, "trabajador", nuevoEstado)
+                                    if (ok) Vibracion.exito(contexto) else Vibracion.error(contexto)
                                     recargarDatosGlobales()
                                 }
                             }
@@ -727,6 +757,8 @@ fun HabilioApp() {
                         alBloquearCliente = { s -> bloqueoObjetivo = ObjetivoReporte(s.clienteId, s.nombreCliente, s.id, false) },
                         alAbrirSeguridad = { mostrarCentroSeguridad = true },
                         solicitudDestacada = solicitudDestacada,
+                        idsBloqueados = idsBloqueados,
+                        alDesbloquearCliente = { s -> desbloqueoObjetivo = UsuarioBloqueado(s.clienteId, s.nombreCliente) },
                         alDestacadaAtendida = { solicitudDestacada = null },
                         alIrAMiTaller = {
                             recargarDatosGlobales()
@@ -772,8 +804,9 @@ fun HabilioApp() {
                                     )
                                     if (exito) {
                                         clavePublicacion.liberar()
+                                        Vibracion.exito(contexto)
                                         recargarDatosGlobales()
-                                    }
+                                    } else Vibracion.error(contexto)
                                     alTerminar(exito)
                                 }
                             }
@@ -843,6 +876,7 @@ fun HabilioApp() {
                                         mensajeEnvioSolicitud = "Subiendo fotos… $listas de $total"
                                     }
                                     if (subidas == null) {
+                                        Vibracion.error(contexto)
                                         enviandoSolicitud = false
                                         mensajeEnvioSolicitud = (EstadoRed.ultimoMensaje ?: "No se pudieron subir las fotos.") +
                                             " Tus datos no se perdieron: las fotos que ya subieron no se repiten al reintentar."
@@ -868,12 +902,14 @@ fun HabilioApp() {
                                     SupabaseService.registrarEvento(creada.id, "cliente", TipoEvento.CREADA, "", trab.id)
                                     mostrarModalCompra = false
                                     mensajeEnvioSolicitud = ""
+                                    Vibracion.exito(contexto) // Acta #27: una vibración, la solicitud se envió
                                     solicitudRecienConfirmada = creada.copy(
                                         nombreTrabajador = trab.nombre,
                                         oficioTrabajador = trab.oficio
                                     )
                                     recargarDatosGlobales()
                                 }.onFailure {
+                                    Vibracion.error(contexto)
                                     mensajeEnvioSolicitud = it.message ?: "No se pudo enviar la solicitud."
                                 }
                                 enviandoSolicitud = false
@@ -908,6 +944,7 @@ fun HabilioApp() {
                             scope.launch {
                                 val solEv = solicitudAEvaluar
                                 val publicada = SupabaseService.publicarResena(trab.id, autor, comentario, estrellas, solEv?.id ?: "")
+                                if (publicada) Vibracion.exito(contexto) else Vibracion.error(contexto)
 
                                 solEv?.takeIf { publicada }?.let { sol ->
                                     SupabaseService.marcarSolicitudEvaluada(sol.id)
@@ -938,6 +975,7 @@ fun HabilioApp() {
                         alConfirmar = { motivo, comentario ->
                             scope.launch {
                                 val ok = SupabaseService.cancelarSolicitud(sol, rolActor, motivo, comentario)
+                                if (ok) Vibracion.exito(contexto) else Vibracion.error(contexto)
                                 if (ok) {
                                     solicitudesUsuario = solicitudesUsuario.map {
                                         if (it.id == sol.id) it.copy(estado = "cancelada") else it
@@ -995,6 +1033,18 @@ fun HabilioApp() {
                         alConfirmar = {
                             bloqueoObjetivo = null
                             bloquearPersona(obj)
+                        }
+                    )
+                }
+
+                desbloqueoObjetivo?.let { b ->
+                    DialogoConfirmarDesbloqueo(
+                        nombre = b.nombre,
+                        quienDesbloqueaEsEspecialista = usuarioActual?.rol == "trabajador",
+                        alCerrar = { desbloqueoObjetivo = null },
+                        alConfirmar = {
+                            desbloqueoObjetivo = null
+                            desbloquearPersona(b)
                         }
                     )
                 }

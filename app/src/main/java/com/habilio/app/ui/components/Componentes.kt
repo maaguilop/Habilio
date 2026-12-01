@@ -44,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -135,13 +137,16 @@ fun HabilioTarjeta(
     val shape = RoundedCornerShape(radioEsquina)
     val border = BorderStroke(grosorBorde, colorBorde)
     if (alClick != null) {
+        val interaccion = remember { MutableInteractionSource() }
         Surface(
             onClick = alClick,
             shape = shape,
             color = colorFondo,
             border = border,
             shadowElevation = HabilioTheme.ElevacionTarjeta,
-            modifier = modifier.fillMaxWidth()
+            interactionSource = interaccion,
+            // Se encoge un poco al presionarla (ver efectoPresion en Animaciones.kt)
+            modifier = modifier.efectoPresion(interaccion).fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(paddingInterno), content = contenido)
         }
@@ -451,6 +456,24 @@ fun BotonCampanaNotificaciones(campana: CampanaNotificaciones) {
         1 -> "Notificaciones. 1 aviso nuevo"
         else -> "Notificaciones. ${campana.noLeidas} avisos nuevos"
     }
+    // Cuando sube el número de avisos: la campana se balancea y el número aparece con un salto.
+    // Al entrar a una pantalla no se anima (se parte del número actual).
+    val animar = animacionesActivas()
+    var noLeidasPrevias by remember { mutableIntStateOf(campana.noLeidas) }
+    val giroCampana = remember { androidx.compose.animation.core.Animatable(0f) }
+    val escalaNumero = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(campana.noLeidas) {
+        val subio = campana.noLeidas > noLeidasPrevias
+        noLeidasPrevias = campana.noLeidas
+        if (!subio || !animar) return@LaunchedEffect
+        launch {
+            escalaNumero.snapTo(0.3f)
+            escalaNumero.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.35f, stiffness = 400f))
+        }
+        for (angulo in floatArrayOf(-18f, 16f, -12f, 9f, -5f, 2f, 0f)) {
+            giroCampana.animateTo(angulo, androidx.compose.animation.core.tween(70))
+        }
+    }
     Box(contentAlignment = Alignment.TopEnd) {
         IconButton(
             onClick = campana.alAbrir,
@@ -468,13 +491,19 @@ fun BotonCampanaNotificaciones(campana: CampanaNotificaciones) {
             Icon(
                 imageVector = if (campana.noLeidas > 0) Icons.Default.NotificationsActive else Icons.Outlined.Notifications,
                 contentDescription = null,
-                tint = if (campana.noLeidas > 0) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario
+                tint = if (campana.noLeidas > 0) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario,
+                // Gira desde arriba, como una campana colgada
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = giroCampana.value
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.1f)
+                }
             )
         }
         if (campana.noLeidas > 0) {
             Box(
                 modifier = Modifier
                     .offset(x = 4.dp, y = (-4).dp)
+                    .graphicsLayer { scaleX = escalaNumero.value; scaleY = escalaNumero.value }
                     .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                     .clip(CircleShape)
                     .background(HabilioTheme.RojoUrgente)
@@ -1104,32 +1133,100 @@ fun BotonPrimarioHabilio(
     habilitado: Boolean = true,
     mostrarFlecha: Boolean = false
 ) {
+    // Reacciona a la vibración que provoca su propio toque (ver Retroalimentacion en Animaciones.kt):
+    // éxito → se pone verde con palomita; falta algo / error → tiembla como un PIN incorrecto.
+    val clave = remember { Any() }
+    val animar = animacionesActivas()
+    val densidad = LocalDensity.current
+    val desplazamiento = remember { androidx.compose.animation.core.Animatable(0f) }
+    var mostrarExito by remember { mutableStateOf(false) }
+    val evento = Retroalimentacion.evento
+    LaunchedEffect(evento?.id) {
+        val e = evento ?: return@LaunchedEffect
+        if (e.boton !== clave) return@LaunchedEffect
+        desplazamiento.snapTo(0f) // por si un temblor anterior quedó a medias
+        when (e.patron) {
+            PatronVibracion.EXITO -> {
+                mostrarExito = true
+                kotlinx.coroutines.delay(1400)
+                mostrarExito = false
+            }
+            PatronVibracion.FALTA_ALGO -> if (animar) desplazamiento.sacudir(with(densidad) { 8.dp.toPx() })
+            PatronVibracion.ERROR -> if (animar) desplazamiento.sacudir(with(densidad) { 14.dp.toPx() })
+            PatronVibracion.AVISO -> {}
+        }
+    }
+    val colorFondo by androidx.compose.animation.animateColorAsState(
+        targetValue = if (mostrarExito) HabilioTheme.VerdeExito else HabilioTheme.AmarilloPrimario,
+        animationSpec = androidx.compose.animation.core.tween(if (animar) 250 else 0),
+        label = "fondoBoton"
+    )
+    val colorTexto = if (mostrarExito) HabilioTheme.TextoSobreVerde else HabilioTheme.TextoSobreAmarillo
+    val interaccion = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+
     Button(
-        onClick = alClick,
+        interactionSource = interaccion,
+        onClick = {
+            // Mientras muestra "¡Listo!" no repite la acción (evita envíos dobles)
+            if (!mostrarExito) {
+                Retroalimentacion.tocoBoton(clave)
+                alClick()
+            }
+        },
         enabled = habilitado,
         modifier = modifier
+            .desplazamientoSacudida(desplazamiento) // el encogerse al presionar ya lo pone Button (BotonesConPresion.kt)
             .fillMaxWidth()
             .heightIn(min = HabilioTheme.alturaMinima(52.dp)),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = HabilioTheme.AmarilloPrimario,
-            contentColor = HabilioTheme.TextoSobreAmarillo
-        )
-    ) {
-        Text(
-            text = texto,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center
-        )
-        if (mostrarFlecha) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
+        colors = if (mostrarExito) {
+            // Verde aunque la pantalla deshabilite el botón justo después del éxito
+            ButtonDefaults.buttonColors(
+                containerColor = colorFondo, contentColor = colorTexto,
+                disabledContainerColor = colorFondo, disabledContentColor = colorTexto
             )
+        } else {
+            ButtonDefaults.buttonColors(containerColor = colorFondo, contentColor = colorTexto)
+        }
+    ) {
+        AnimatedContent(
+            targetState = mostrarExito,
+            transitionSpec = {
+                if (!animar) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                else (androidx.compose.animation.scaleIn(
+                    androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 500f),
+                    initialScale = 0.4f
+                ) + fadeIn()) togetherWith fadeOut(androidx.compose.animation.core.tween(90))
+            },
+            label = "contenidoBoton"
+        ) { exito ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (exito) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("¡Listo!", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                } else {
+                    Text(
+                        text = texto,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center
+                    )
+                    if (mostrarFlecha) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

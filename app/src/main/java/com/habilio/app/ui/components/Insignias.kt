@@ -81,17 +81,67 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Panel que muestra las insignias y, siempre, el requisito de cada una (obtenida o pendiente). */
+/**
+ * Insignias que la persona especialista ya vio en este teléfono. Sirve para que una insignia brille solo la
+ * primera vez que aparece como obtenida.
+ */
+private object InsigniasVistas {
+    private fun clave(espId: String) = "insignias_vistas_$espId"
+
+    fun leer(contexto: Context, espId: String): Set<String> =
+        try {
+            contexto.getSharedPreferences(AppConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(clave(espId), emptySet())?.toSet() ?: emptySet()
+        } catch (_: Exception) { emptySet() }
+
+    /** Guarda exactamente las obtenidas ahora: si alguna se pierde y se vuelve a ganar, brillará otra vez. */
+    fun guardar(contexto: Context, espId: String, obtenidas: Set<String>) {
+        try {
+            contexto.getSharedPreferences(AppConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putStringSet(clave(espId), obtenidas).apply()
+        } catch (_: Exception) {}
+    }
+}
+
+/**
+ * Panel que muestra las insignias y, siempre, el requisito de cada una (obtenida o pendiente).
+ * [esPropio] = true en Mi taller: las insignias recién ganadas brillan y llevan la etiqueta "¡Nueva!" una vez.
+ */
 @Composable
-fun PanelInsignias(esp: PerfilUsuario, evidencias: List<EvidenciaItem>, resenas: List<ResenaItem>) {
+fun PanelInsignias(
+    esp: PerfilUsuario,
+    evidencias: List<EvidenciaItem>,
+    resenas: List<ResenaItem>,
+    esPropio: Boolean = false
+) {
+    val contexto = androidx.compose.ui.platform.LocalContext.current
     val insignias = remember(esp, evidencias, resenas) { calcularInsignias(esp, evidencias, resenas) }
+    val obtenidas = insignias.filter { it.obtenida }.map { it.nombre }.toSet()
+    // Lo visto se lee una sola vez al abrir el panel: así "¡Nueva!" no desaparece en cuanto se guarda, y una
+    // insignia que se gana mientras los datos terminan de cargar también cuenta como nueva
+    val vistasAlAbrir = remember(esp.id) {
+        if (!esPropio || esp.id.isBlank()) null else InsigniasVistas.leer(contexto, esp.id)
+    }
+    val nuevas = if (vistasAlAbrir == null) emptySet() else obtenidas - vistasAlAbrir
+    LaunchedEffect(obtenidas) {
+        if (esPropio && esp.id.isNotBlank()) InsigniasVistas.guardar(contexto, esp.id, obtenidas)
+    }
     HabilioTarjeta(radioEsquina = 14.dp, paddingInterno = 14.dp) {
         Text("Insignias", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = HabilioTheme.TextoPrimario)
         Text("Se obtienen con requisitos que puedes comprobar en este mismo perfil. Habilio no verifica identidad.",
             fontSize = 12.sp, color = HabilioTheme.TextoSecundario, lineHeight = 17.sp)
         Spacer(Modifier.height(8.dp))
         insignias.forEach { i ->
-            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+            val esNueva = i.obtenida && i.nombre in nuevas
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (esNueva) HabilioTheme.FondoAmarilloSuave else Color.Transparent)
+                    .brilloLogro(activo = esNueva, color = HabilioTheme.AmarilloPrimario)
+                    .padding(vertical = 5.dp, horizontal = if (esNueva) 6.dp else 0.dp),
+                verticalAlignment = Alignment.Top
+            ) {
                 Icon(
                     if (i.obtenida) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                     contentDescription = if (i.obtenida) "Obtenida" else "Pendiente",
@@ -99,10 +149,14 @@ fun PanelInsignias(esp: PerfilUsuario, evidencias: List<EvidenciaItem>, resenas:
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(10.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(i.nombre, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         color = if (i.obtenida) HabilioTheme.TextoPrimario else HabilioTheme.TextoSecundario)
                     Text(i.criterio, fontSize = 12.sp, color = HabilioTheme.TextoSecundario, lineHeight = 16.sp)
+                }
+                if (esNueva) {
+                    Spacer(Modifier.width(6.dp))
+                    HabilioBadge("¡Nueva!", HabilioTheme.AmarilloAcentoTexto, HabilioTheme.SuperficieTarjeta)
                 }
             }
         }

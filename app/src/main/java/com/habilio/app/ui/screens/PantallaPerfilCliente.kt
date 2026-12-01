@@ -92,6 +92,7 @@ fun PantallaPerfilCliente(
     alEditarPerfil: () -> Unit,
     alVerSeguimientoSolicitud: (SolicitudItem) -> Unit,
     alConfirmarCierreServicio: (SolicitudItem) -> Unit,
+    alCancelarSolicitud: (SolicitudItem) -> Unit,
     alCalificarTrabajador: (SolicitudItem) -> Unit,
     alIrAExplorar: () -> Unit,
     alCambiarRol: () -> Unit,
@@ -204,6 +205,8 @@ fun PantallaPerfilCliente(
 
             // Acta 29/11/2026 (#27): vibraciones de confirmación
             SeccionVibraciones()
+            Spacer(modifier = Modifier.height(12.dp))
+            SeccionSonidos()
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -294,6 +297,9 @@ fun PantallaPerfilCliente(
                 val rechazado = sol.estado == "rechazado"
                 val cancelada = sol.estado == "cancelada"
                 val esperandoConfirmacion = sol.estado == "esperando_confirmacion"
+                val pendiente = sol.estado == "pendiente"
+                // Paso 2 del seguimiento: el especialista ya aceptó (trabajando o esperando que confirmes)
+                val enPaso2 = sol.estado == "en_ejecucion" || esperandoConfirmacion
 
                 HabilioTarjeta(modifier = Modifier.padding(bottom = 14.dp)) {
                     FilaAdaptable(
@@ -337,6 +343,7 @@ fun PantallaPerfilCliente(
                                         cancelada -> "✕ Solicitud cancelada por ti"
                                         rechazado -> "✕ Solicitud rechazada"
                                         esperandoConfirmacion -> "⏳ Especialista terminó • Confirma el cierre"
+                                        pendiente -> "⏳ Esperando que el especialista acepte"
                                         else -> "🤝 Acuerdo directo en curso"
                                     },
                                     fontSize = 12.sp,
@@ -374,7 +381,21 @@ fun PantallaPerfilCliente(
                             Text("Ver detalle", color = HabilioTheme.TextoPrimario, fontSize = 13.sp)
                         }
 
-                        if (!completado && !rechazado && !cancelada) {
+                        if (pendiente) {
+                            // Aún no la acepta el especialista: lo único que se puede hacer es cancelarla
+                            OutlinedButton(
+                                onClick = { alCancelarSolicitud(sol) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = HabilioTheme.alturaMinima(48.dp)),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HabilioTheme.RojoUrgente)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, tint = HabilioTheme.RojoUrgente, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cancelar solicitud", color = HabilioTheme.RojoUrgente, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        } else if (enPaso2) {
                             Button(
                                 onClick = { alConfirmarCierreServicio(sol) },
                                 modifier = Modifier

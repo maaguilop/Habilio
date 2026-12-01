@@ -226,12 +226,14 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                 var desc by remember { mutableStateOf("") }
                 var cond by remember { mutableStateOf("") }
                 Spacer(Modifier.height(10.dp))
-                if (!formularioAbierto) {
+                // El botón se encoge y el formulario se despliega (en vez de cambiar de golpe)
+                SeccionDesplegable(visible = !formularioAbierto) {
                     OutlinedButton(
                         onClick = { formularioAbierto = true },
                         modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(48.dp))
                     ) { Text(if (aceptado != null) "Proponer un cambio de presupuesto" else "Proponer presupuesto", color = HabilioTheme.TextoPrimario) }
-                } else {
+                }
+                SeccionDesplegable(visible = formularioAbierto) {
                     if (aceptado != null) {
                         Text("Un cambio de presupuesto solo vale si la otra parte lo acepta; mientras tanto sigue vigente el monto acordado.",
                             fontSize = 12.sp, color = HabilioTheme.TextoSecundario)
@@ -383,11 +385,12 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
                         )
                     }
                 }
-                if (!formulario) {
+                SeccionDesplegable(visible = !formulario) {
                     OutlinedButton(onClick = { formulario = true }, modifier = Modifier.fillMaxWidth().heightIn(min = HabilioTheme.alturaMinima(48.dp))) {
                         Text("Reportar un desacuerdo", color = HabilioTheme.TextoPrimario)
                     }
-                } else {
+                }
+                SeccionDesplegable(visible = formulario) {
                     Text("¿Qué pasó?", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoPrimario)
                     SupabaseService.MOTIVOS_DESACUERDO.forEach { m -> OpcionRadio(m, motivo == m) { motivo = m } }
                     OutlinedTextField(detalle, { detalle = it }, label = { Text("Cuéntalo con detalle (mín. 20 caracteres)") }, minLines = 3,

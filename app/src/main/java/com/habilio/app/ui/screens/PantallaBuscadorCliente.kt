@@ -344,7 +344,7 @@ fun PantallaBuscadorCliente(
                 }
             }
 
-            if (mostrarMasFiltros) {
+            SeccionDesplegable(visible = mostrarMasFiltros) {
             Spacer(modifier = Modifier.height(12.dp))
 
             Text("DISPONIBILIDAD", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = HabilioTheme.TextoSecundario)

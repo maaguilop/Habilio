@@ -41,20 +41,45 @@ import androidx.compose.ui.unit.sp
  * Retroalimentación háptica (Acta 29/11/2026, hallazgo 27): cada resultado tiene un patrón distinto para que la
  * persona sepa, sin mirar la pantalla, si una acción salió bien o si falta algo.
  *
- * [tiempos] alterna espera y vibración en milisegundos; [amplitudes] es la fuerza de cada tramo (0 = pausa).
+ * Se usan los mismos patrones que la gente ya conoce del propio teléfono:
+ *  - [predefinido]: efecto háptico del sistema (Android 10+), el mismo "clic" que se siente con los botones de
+ *    inicio/atrás o al mantener presionado. El fabricante lo ajusta al motor de cada teléfono, por eso se siente nítido.
+ *  - [tiempos]/[amplitudes]: respaldo para teléfonos sin esos efectos. [tiempos] alterna espera y vibración en
+ *    milisegundos; [amplitudes] es la fuerza de cada tramo (0 = pausa, 255 = máxima).
  */
-enum class PatronVibracion(val descripcion: String, val tiempos: LongArray, val amplitudes: IntArray) {
-    /** Una vibración: la acción se completó (solicitud enviada, presupuesto aceptado, trabajo publicado…). */
-    EXITO("Una vibración: la acción se completó", longArrayOf(0, 60), intArrayOf(0, 200)),
+enum class PatronVibracion(
+    val descripcion: String,
+    val predefinido: Int?,
+    val tiempos: LongArray,
+    val amplitudes: IntArray
+) {
+    /** Clic firme (como el de confirmar del sistema): la acción se completó. */
+    EXITO(
+        "Un clic firme: la acción se completó",
+        VibrationEffect.EFFECT_HEAVY_CLICK,
+        longArrayOf(0, 60), intArrayOf(0, 255)
+    ),
 
-    /** Dos vibraciones: falta un dato o algo no está bien llenado. */
-    FALTA_ALGO("Dos vibraciones: falta un dato", longArrayOf(0, 45, 110, 45), intArrayOf(0, 220, 0, 220)),
+    /** Doble clic "toc-toc" (el mismo del doble toque del sistema): falta un dato o algo no está bien llenado. */
+    FALTA_ALGO(
+        "Doble toque (toc-toc): falta un dato",
+        VibrationEffect.EFFECT_DOUBLE_CLICK,
+        longArrayOf(0, 50, 100, 50), intArrayOf(0, 255, 0, 255)
+    ),
 
-    /** Tres vibraciones cortas: la acción no se pudo hacer (sin conexión, error del servidor, contraseña incorrecta). */
-    ERROR("Tres vibraciones: no se pudo completar", longArrayOf(0, 35, 80, 35, 80, 35), intArrayOf(0, 255, 0, 255, 0, 255)),
+    /** Zumbido largo, como al poner mal el PIN o la huella: la acción no se pudo hacer. */
+    ERROR(
+        "Zumbido largo: no se pudo completar",
+        null,
+        longArrayOf(0, 300), intArrayOf(0, 255)
+    ),
 
-    /** Una corta y una larga: llegó una notificación nueva. */
-    AVISO("Corta y larga: llegó una notificación", longArrayOf(0, 25, 120, 90), intArrayOf(0, 120, 0, 200))
+    /** Dos zumbidos iguales, el patrón clásico de notificación de Android: llegó un aviso nuevo. */
+    AVISO(
+        "Dos zumbidos (como un mensaje): llegó una notificación",
+        null,
+        longArrayOf(0, 250, 250, 250), intArrayOf(0, 255, 0, 255)
+    )
 }
 
 object Vibracion {
@@ -90,15 +115,33 @@ object Vibracion {
         } catch (_: Exception) { null }
 
     /**
+     * En Android 11+ el teléfono dice si tiene el efecto afinado. Si responde que no, se usa el patrón de respaldo
+     * (más fuerte) en vez de la imitación genérica del sistema, que en motores baratos casi no se siente.
+     */
+    private fun soportaEfecto(v: Vibrator, efecto: Int): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            v.areAllEffectsSupported(efecto) != Vibrator.VIBRATION_EFFECT_SUPPORT_NO
+        } else true
+
+    /**
      * Vibra con el patrón indicado. [forzar] ignora los ajustes (solo para la vista previa del interruptor de
      * "Vibraciones"). Nunca lanza errores: si el teléfono no vibra, no pasa nada.
      */
     fun vibrar(contexto: Context, patron: PatronVibracion, forzar: Boolean = false) {
+        // La señal visual se muestra aunque la vibración esté apagada (también sirve a quien no siente vibrar)
+        if (!forzar) {
+            Retroalimentacion.emitir(patron)
+            // El sonido tiene su propio interruptor: suena aunque la vibración esté apagada (y al revés)
+            Sonidos.reproducir(contexto, patron)
+        }
         if (!forzar && (!activas(contexto) || !hapticaDelSistemaActiva(contexto))) return
         val v = vibrador(contexto) ?: return
         try {
             if (!v.hasVibrator()) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val predefinido = patron.predefinido
+            if (predefinido != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && soportaEfecto(v, predefinido)) {
+                v.vibrate(VibrationEffect.createPredefined(predefinido))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val efecto = if (v.hasAmplitudeControl()) VibrationEffect.createWaveform(patron.tiempos, patron.amplitudes, -1)
                 else VibrationEffect.createWaveform(patron.tiempos, -1)
                 v.vibrate(efecto)

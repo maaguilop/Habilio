@@ -389,6 +389,8 @@ fun PantallaTallerTrabajador(
 
             // Acta 29/11/2026 (#27): vibraciones de confirmación
             SeccionVibraciones()
+            Spacer(modifier = Modifier.height(12.dp))
+            SeccionSonidos()
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -412,7 +414,7 @@ fun PantallaTallerTrabajador(
                 Spacer(modifier = Modifier.height(16.dp))
             }
             if (trabajador != null) {
-                PanelInsignias(trabajador.copy(calificacion = calificacionPropia), evidencias, resenas)
+                PanelInsignias(trabajador.copy(calificacion = calificacionPropia), evidencias, resenas, esPropio = true)
                 Spacer(modifier = Modifier.height(16.dp))
             }
 

@@ -148,6 +148,13 @@ fun HabilioApp() {
 
     var pantallaActual by remember { mutableStateOf(RutaHabilio.INICIO_ROL) }
 
+    // Respeta "Quitar animaciones" del teléfono y olvida el último botón tocado al cambiar de pantalla
+    LaunchedEffect(Unit) {
+        Movimiento.iniciar(contexto)
+        Sonidos.iniciar(contexto) // carga los sonidos de éxito, falta algo, error y aviso
+    }
+    LaunchedEffect(pantallaActual) { Retroalimentacion.olvidarBoton() }
+
     var usuarioActual by remember { mutableStateOf<PerfilUsuario?>(null) }
     var listaTrabajadores by remember { mutableStateOf<List<PerfilUsuario>>(emptyList()) }
     var trabajadorSeleccionado by remember { mutableStateOf<PerfilUsuario?>(null) }
@@ -270,7 +277,7 @@ fun HabilioApp() {
             val llegaronNuevas = nuevas.any { !it.leido && it.id !in conocidas }
             notificaciones = nuevas
             if (llegaronNuevas) {
-                Vibracion.aviso(contexto) // Acta #27: corta y larga, llegó una notificación
+                Vibracion.aviso(contexto) // Acta #27: dos zumbidos (patrón clásico de notificación)
                 val yo = usuarioActual ?: break
                 val frescas = SupabaseService.obtenerSolicitudesUsuario(usuarioId = yo.id, esTrabajador = yo.rol == "trabajador")
                 if (frescas.isNotEmpty()) solicitudesUsuario = frescas
@@ -510,7 +517,15 @@ fun HabilioApp() {
                         if (hayBanner) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
                     )
                 ) {
-                when (pantallaActual) {
+                // Avanzar entra desde la derecha, volver sale hacia la derecha, las pestañas se funden
+                val animarPantallas = animacionesActivas()
+                AnimatedContent(
+                    targetState = pantallaActual,
+                    transitionSpec = { transicionPantallas(animarPantallas) },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "pantallas"
+                ) { ruta ->
+                when (ruta) {
                     RutaHabilio.INICIO_ROL -> PantallaInicioRol(
                         alElegirCliente = { pantallaActual = RutaHabilio.LOGIN_CLIENTE },
                         alElegirTrabajador = { pantallaActual = RutaHabilio.LOGIN_TRABAJADOR }
@@ -655,6 +670,8 @@ fun HabilioApp() {
                                 recargarDatosGlobales()
                             }
                         },
+                        // Abre el mismo diálogo de cancelación (con motivo) que usa el seguimiento
+                        alCancelarSolicitud = { solicitud -> solicitudACancelar = solicitud },
                         alAbrirSeguridad = { mostrarCentroSeguridad = true },
                         totalBloqueados = bloqueados.size,
                         alCalificarTrabajador = { solicitud ->
@@ -847,6 +864,7 @@ fun HabilioApp() {
                             pantallaActual = RutaHabilio.INICIO_ROL
                         }
                     }
+                }
                 }
                 }
                 }

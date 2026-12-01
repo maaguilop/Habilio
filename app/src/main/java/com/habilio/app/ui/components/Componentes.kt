@@ -456,24 +456,8 @@ fun BotonCampanaNotificaciones(campana: CampanaNotificaciones) {
         1 -> "Notificaciones. 1 aviso nuevo"
         else -> "Notificaciones. ${campana.noLeidas} avisos nuevos"
     }
-    // Cuando sube el número de avisos: la campana se balancea y el número aparece con un salto.
-    // Al entrar a una pantalla no se anima (se parte del número actual).
-    val animar = animacionesActivas()
-    var noLeidasPrevias by remember { mutableIntStateOf(campana.noLeidas) }
-    val giroCampana = remember { androidx.compose.animation.core.Animatable(0f) }
-    val escalaNumero = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(campana.noLeidas) {
-        val subio = campana.noLeidas > noLeidasPrevias
-        noLeidasPrevias = campana.noLeidas
-        if (!subio || !animar) return@LaunchedEffect
-        launch {
-            escalaNumero.snapTo(0.3f)
-            escalaNumero.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.35f, stiffness = 400f))
-        }
-        for (angulo in floatArrayOf(-18f, 16f, -12f, 9f, -5f, 2f, 0f)) {
-            giroCampana.animateTo(angulo, androidx.compose.animation.core.tween(70))
-        }
-    }
+    // Sin animación propia: cuando llega un aviso, la animación va en el aviso emergente (AvisosEnVivo.kt),
+    // que aparece justo encima de la campana y la taparía
     Box(contentAlignment = Alignment.TopEnd) {
         IconButton(
             onClick = campana.alAbrir,
@@ -491,19 +475,13 @@ fun BotonCampanaNotificaciones(campana: CampanaNotificaciones) {
             Icon(
                 imageVector = if (campana.noLeidas > 0) Icons.Default.NotificationsActive else Icons.Outlined.Notifications,
                 contentDescription = null,
-                tint = if (campana.noLeidas > 0) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario,
-                // Gira desde arriba, como una campana colgada
-                modifier = Modifier.graphicsLayer {
-                    rotationZ = giroCampana.value
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.1f)
-                }
+                tint = if (campana.noLeidas > 0) HabilioTheme.AmarilloAcentoTexto else HabilioTheme.TextoSecundario
             )
         }
         if (campana.noLeidas > 0) {
             Box(
                 modifier = Modifier
                     .offset(x = 4.dp, y = (-4).dp)
-                    .graphicsLayer { scaleX = escalaNumero.value; scaleY = escalaNumero.value }
                     .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                     .clip(CircleShape)
                     .background(HabilioTheme.RojoUrgente)

@@ -381,15 +381,8 @@ fun TarjetaSolicitudNueva(
             Spacer(modifier = Modifier.height(10.dp))
             Text("Fotos del problema", fontSize = 12.sp, color = HabilioTheme.TextoSecundario)
             Spacer(modifier = Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                solicitud.fotosProblema.forEachIndexed { i, url ->
-                    AsyncImage(
-                        model = url, contentDescription = "Foto ${i + 1} del problema enviada por la persona que solicita",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp))
-                    )
-                }
-            }
+            // Al tocar una foto se abre en pantalla completa (VisorFotos.kt)
+            GaleriaFotosSolicitud(urls = solicitud.fotosProblema, descripcion = "del problema enviada por la persona que solicita")
         }
 
         Spacer(modifier = Modifier.height(12.dp))

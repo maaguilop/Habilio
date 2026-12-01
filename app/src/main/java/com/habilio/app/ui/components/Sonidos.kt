@@ -38,8 +38,15 @@ import androidx.compose.ui.unit.sp
  * Sonidos cortos que acompañan a la vibración y a la animación del botón (ver [Vibracion.vibrar]).
  * Los archivos están en res/raw y se generan con herramientas/generar_sonidos.py.
  *
- * Reglas: solo suenan con el teléfono en modo normal (no en silencio ni en solo vibrar), usan el canal de
- * sonidos de interfaz (no interrumpen la música ni bajan su volumen) y siguen el volumen del sistema.
+ * Reglas: solo suenan con el teléfono en modo normal (no en silencio ni en solo vibrar) y siguen el volumen
+ * MULTIMEDIA (el que suben y bajan los botones laterales con la app abierta). No piden el foco de audio, así que
+ * no interrumpen la música ni bajan su volumen; se mezclan con ella.
+ *
+ * Por qué multimedia: los volúmenes de "Sistema" y "Notificaciones" son independientes en muchos teléfonos
+ * (Samsung, Xiaomi, Motorola…) y mucha gente los tiene en 0. Pasó en un Samsung S24 Ultra: la app reproducía
+ * bien el sonido pero no se oía, con notificaciones y sistema en 0 y multimedia en 7/15. Es lo mismo que usan
+ * otras apps para sus sonidos de acierto/error.
+ * Si aun así no suena, el registro "HabilioSonidos" de Logcat dice en qué paso se detuvo.
  */
 object Sonidos {
     private const val PREFERENCIAS = "habilio_preferencias"
@@ -60,12 +67,15 @@ object Sonidos {
                 .setMaxStreams(2)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
                 .build()
-            nuevo.setOnLoadCompleteListener { _, id, estado -> if (estado == 0) synchronized(cargados) { cargados += id } }
+            nuevo.setOnLoadCompleteListener { _, id, estado ->
+                android.util.Log.d("HabilioSonidos", "cargado id=$id estado=$estado")
+                if (estado == 0) synchronized(cargados) { cargados += id }
+            }
             ids[PatronVibracion.EXITO] = nuevo.load(app, R.raw.sonido_exito, 1)
             ids[PatronVibracion.FALTA_ALGO] = nuevo.load(app, R.raw.sonido_falta_algo, 1)
             ids[PatronVibracion.ERROR] = nuevo.load(app, R.raw.sonido_error, 1)
@@ -97,12 +107,17 @@ object Sonidos {
      * interruptor), pero nunca el modo silencio del teléfono. Nunca lanza errores.
      */
     fun reproducir(contexto: Context, patron: PatronVibracion, forzar: Boolean = false) {
-        if (!forzar && !activos(contexto)) return
-        if (!telefonoEnModoNormal(contexto)) return
-        val p = pool ?: return
-        val id = ids[patron] ?: return
-        if (synchronized(cargados) { id !in cargados }) return
-        try { p.play(id, VOLUMEN, VOLUMEN, 1, 0, 1f) } catch (_: Exception) {}
+        // Registro en Logcat (filtro "HabilioSonidos") para saber por qué no sonó en un teléfono concreto
+        val tag = "HabilioSonidos"
+        if (!forzar && !activos(contexto)) { android.util.Log.d(tag, "$patron: ajuste apagado"); return }
+        if (!telefonoEnModoNormal(contexto)) { android.util.Log.d(tag, "$patron: telefono no en modo normal"); return }
+        val p = pool ?: run { android.util.Log.d(tag, "$patron: sin SoundPool"); return }
+        val id = ids[patron] ?: run { android.util.Log.d(tag, "$patron: sin id"); return }
+        if (synchronized(cargados) { id !in cargados }) { android.util.Log.d(tag, "$patron: id $id no cargado; cargados=$cargados"); return }
+        try {
+            val stream = p.play(id, VOLUMEN, VOLUMEN, 1, 0, 1f)
+            android.util.Log.d(tag, "$patron: play id=$id stream=$stream")
+        } catch (e: Exception) { android.util.Log.d(tag, "$patron: error ${e.message}") }
     }
 }
 
@@ -142,7 +157,7 @@ fun SeccionSonidos(modifier: Modifier = Modifier) {
         }
         if (activos) {
             Text(
-                "Con el teléfono en silencio o en solo vibrar, la app no suena.",
+                "Usa el volumen multimedia. Con el teléfono en silencio o en solo vibrar, la app no suena.",
                 fontSize = 11.sp, color = HabilioTheme.TextoSecundario, lineHeight = 15.sp
             )
         }

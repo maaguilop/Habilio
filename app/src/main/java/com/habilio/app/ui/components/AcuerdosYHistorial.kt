@@ -127,7 +127,8 @@ fun SeccionAcuerdosYHistorial(solicitud: SolicitudItem, rol: String) {
     var cargando by remember { mutableStateOf(true) }
     var mensaje by remember { mutableStateOf("") }
 
-    LaunchedEffect(solicitud.id, solicitud.estado, refresco) {
+    // ActualizacionesEnVivo.version: vuelve a consultar sola cuando llega una notificación (p. ej. una propuesta nueva)
+    LaunchedEffect(solicitud.id, solicitud.estado, refresco, ActualizacionesEnVivo.version) {
         cargando = true
         eventos = SupabaseService.obtenerEventos(solicitud.id)
         presupuestos = SupabaseService.obtenerPresupuestos(solicitud.id)

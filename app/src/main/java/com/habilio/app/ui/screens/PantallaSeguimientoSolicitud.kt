@@ -381,15 +381,8 @@ fun PantallaSeguimientoSolicitud(
                 HabilioTarjeta {
                     Text("Fotos del problema que enviaste", fontSize = 12.sp, color = HabilioTheme.TextoSecundario)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        solicitud.fotosProblema.forEachIndexed { i, url ->
-                            AsyncImage(
-                                model = url, contentDescription = "Foto ${i + 1} del problema",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp))
-                            )
-                        }
-                    }
+                    // Al tocar una foto se abre en pantalla completa (VisorFotos.kt)
+                    GaleriaFotosSolicitud(urls = solicitud.fotosProblema, descripcion = "del problema")
                 }
             }
 

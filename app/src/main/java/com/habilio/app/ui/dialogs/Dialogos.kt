@@ -801,9 +801,9 @@ fun DialogoReportarResena(alCerrar: () -> Unit, alEnviar: (criterio: String, det
 }
 
 /** Ícono y colores con los que se distingue cada tipo de aviso. */
-private data class EstiloAviso(val icono: ImageVector, val color: Color, val fondo: Color)
+internal data class EstiloAviso(val icono: ImageVector, val color: Color, val fondo: Color)
 
-private fun estiloAviso(tipo: String): EstiloAviso = when (tipo) {
+internal fun estiloAviso(tipo: String): EstiloAviso = when (tipo) {
     TipoEvento.CREADA -> EstiloAviso(Icons.Default.PostAdd, HabilioTheme.AzulVerificado, HabilioTheme.FondoAzulSuave)
     TipoEvento.ACEPTADA, TipoEvento.CONFIRMADA, TipoEvento.PRESUPUESTO_ACEPTADO, TipoEvento.DESACUERDO_RESUELTO ->
         EstiloAviso(Icons.Default.CheckCircle, HabilioTheme.VerdeExito, HabilioTheme.FondoVerdeSuave)

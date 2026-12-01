@@ -200,6 +200,38 @@ fun HabilioApp() {
     var desbloqueoObjetivo by remember { mutableStateOf<UsuarioBloqueado?>(null) }
     var mostrarCentroSeguridad by remember { mutableStateOf(false) }
 
+    // Notificaciones en vivo: ids ya vistos por usuario (para distinguir las nuevas), aviso emergente y
+    // contador que pide recargar los datos cuando llega algo nuevo
+    var avisosConocidos by remember { mutableStateOf<Pair<String, Set<String>>?>(null) }
+    var avisoEmergente by remember { mutableStateOf<AvisoEmergenteDatos?>(null) }
+    var recargasPorAviso by remember { mutableIntStateOf(0) }
+
+    /**
+     * Único punto por donde entran las notificaciones del servidor (revisión automática, recarga general, campana).
+     * Antes solo la revisión automática avisaba, y si otra recarga traía primero la notificación ésta quedaba
+     * como "ya vista" y nunca sonaba. La primera lista después de iniciar sesión no avisa: solo marca lo existente.
+     */
+    fun recibirNotificaciones(usuarioId: String, lista: List<EventoSolicitud>) {
+        if (usuarioActual?.id != usuarioId) return
+        val conocidos = avisosConocidos?.takeIf { it.first == usuarioId }?.second
+        val nuevas = if (conocidos == null) emptyList() else lista.filter { !it.leido && it.id !in conocidos }
+        avisosConocidos = usuarioId to ((conocidos ?: emptySet()) + lista.map { it.id })
+        notificaciones = lista
+        if (nuevas.isEmpty()) return
+        Vibracion.aviso(contexto) // vibración + sonido + la campana se balancea
+        // Si la ventana de notificaciones ya está abierta, ahí se ven; si no, baja el aviso emergente
+        if (!mostrarNotificaciones) {
+            val masReciente = nuevas.first() // vienen ordenadas de la más nueva a la más vieja
+            avisoEmergente = AvisoEmergenteDatos(
+                evento = masReciente,
+                solicitud = solicitudesUsuario.find { it.id == masReciente.solicitudId },
+                total = nuevas.size
+            )
+        }
+        ActualizacionesEnVivo.avisar() // "Presupuesto e historial" vuelve a consultar solo
+        recargasPorAviso += 1 // ver LaunchedEffect(recargasPorAviso): recarga solicitudes y seguimiento
+    }
+
     fun mostrarAviso(texto: String) {
         android.widget.Toast.makeText(contexto, texto, android.widget.Toast.LENGTH_LONG).show()
     }
@@ -231,7 +263,7 @@ fun HabilioApp() {
                 solicitudEnSeguimiento?.let { seg ->
                     solicitudEnSeguimiento = solicitudesUsuario.find { it.id == seg.id } ?: seg
                 }
-                SupabaseService.obtenerNotificaciones(user.id)?.let { notificaciones = it }
+                SupabaseService.obtenerNotificaciones(user.id)?.let { recibirNotificaciones(user.id, it) }
             }
             falloCarga = EstadoRed.fallos != fallosAlInicio
 
@@ -262,34 +294,37 @@ fun HabilioApp() {
         }
     }
 
-    // Notificaciones: se revisan cada 45 s mientras la app está a la vista (no gasta datos en segundo plano).
-    // Si llegó un aviso de una solicitud que todavía no está en la lista (por ejemplo, una nueva), se actualiza la lista.
+    // Notificaciones en vivo: se revisan cada 10 s mientras la app está a la vista (no gasta datos en segundo
+    // plano) y de inmediato al volver a la app. Si hay algo nuevo, recibirNotificaciones avisa y recarga.
     val ciclodeVida = (contexto as? androidx.lifecycle.LifecycleOwner)?.lifecycle
-    LaunchedEffect(usuarioActual?.id) {
+    var revisarAhora by remember { mutableIntStateOf(0) }
+    DisposableEffect(ciclodeVida) {
+        val observador = androidx.lifecycle.LifecycleEventObserver { _, evento ->
+            if (evento == androidx.lifecycle.Lifecycle.Event.ON_START) revisarAhora += 1
+        }
+        ciclodeVida?.addObserver(observador)
+        onDispose { ciclodeVida?.removeObserver(observador) }
+    }
+    LaunchedEffect(usuarioActual?.id, revisarAhora) {
         val idUsuario = usuarioActual?.id ?: return@LaunchedEffect
         while (true) {
-            kotlinx.coroutines.delay(45_000)
             val aLaVista = ciclodeVida?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ?: true
-            if (!aLaVista || !EstadoRed.hayRed) continue
-            val nuevas = SupabaseService.obtenerNotificaciones(idUsuario) ?: continue
-            if (usuarioActual?.id != idUsuario) break
-            val conocidas = notificaciones.map { it.id }.toSet()
-            val llegaronNuevas = nuevas.any { !it.leido && it.id !in conocidas }
-            notificaciones = nuevas
-            if (llegaronNuevas) {
-                Vibracion.aviso(contexto) // Acta #27: dos zumbidos (patrón clásico de notificación)
-                val yo = usuarioActual ?: break
-                val frescas = SupabaseService.obtenerSolicitudesUsuario(usuarioId = yo.id, esTrabajador = yo.rol == "trabajador")
-                if (frescas.isNotEmpty()) solicitudesUsuario = frescas
+            if (aLaVista && EstadoRed.hayRed) {
+                SupabaseService.obtenerNotificaciones(idUsuario)?.let { recibirNotificaciones(idUsuario, it) }
             }
+            kotlinx.coroutines.delay(10_000)
         }
+    }
+    // Al llegar algo nuevo se actualizan solas las listas y la solicitud que se esté viendo
+    LaunchedEffect(recargasPorAviso) {
+        if (recargasPorAviso > 0) recargarDatosGlobales()
     }
 
     fun actualizarNotificaciones() {
         val id = usuarioActual?.id ?: return
         scope.launch {
             cargandoNotificaciones = true
-            SupabaseService.obtenerNotificaciones(id)?.let { notificaciones = it }
+            SupabaseService.obtenerNotificaciones(id)?.let { recibirNotificaciones(id, it) }
             cargandoNotificaciones = false
         }
     }
@@ -346,6 +381,7 @@ fun HabilioApp() {
         // Nada de la cuenta anterior debe quedar en memoria para la siguiente persona que inicie sesión
         solicitudesUsuario = emptyList()
         notificaciones = emptyList()
+        avisoEmergente = null
         mostrarNotificaciones = false
         solicitudDestacada = null
         enfocarAcuerdosSeguimiento = false
@@ -866,6 +902,17 @@ fun HabilioApp() {
                     }
                 }
                 }
+
+                // Aviso que baja desde arriba al llegar una notificación (encima de cualquier pantalla)
+                AvisoEmergente(
+                    aviso = avisoEmergente.takeIf { usuarioActual != null },
+                    alVer = { ev ->
+                        avisoEmergente = null
+                        abrirSolicitudDesdeNotificacion(ev)
+                    },
+                    alCerrar = { avisoEmergente = null },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
                 }
                 }
 
